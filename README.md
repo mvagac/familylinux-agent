@@ -56,6 +56,8 @@ cargo run -p familylinux-agent -- --config dev/agent.toml --check  # just check 
 Or start from the example policy: `mkdir -p target/dev && cp examples/policy.json target/dev/policy.json`.
 
 Real enforcement (root, a test account `fltest`, 3 minutes, then logout or lock): `sudo dev/test-enforcement.sh [lock]`.
+App rules and web filtering (root, `fltest`; part 1 checks itself without a login, part 2 is a graphical login):
+`sudo dev/test-apps-dns.sh`.
 
 Running apps of every regular user: `./target/debug/familylinux-agent --config dev/agent.toml --probe-processes 10`
 

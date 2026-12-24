@@ -80,7 +80,10 @@ pub async fn run_for(
     mut shutdown: Shutdown,
     users: Users,
 ) -> anyhow::Result<()> {
-    let catalog = state.policy().map(|p| p.app_catalog).unwrap_or_default();
+    let catalog = state
+        .policy()
+        .map(|p| p.catalog())
+        .unwrap_or_else(familylinux_common::policy::default_catalog);
     let mut tracker = Tracker::new(Path::new(PROC), users, &catalog);
     tracker.resync(&state);
 
@@ -116,7 +119,10 @@ pub async fn run_for(
             _ = shutdown.wait() => return Ok(()),
             Ok(()) = changes.changed(), if follows_policy => {
                 // children or the catalog may have changed: start over with the new policy
-                let catalog = state.policy().map(|p| p.app_catalog).unwrap_or_default();
+                let catalog = state
+                    .policy()
+                    .map(|p| p.catalog())
+                    .unwrap_or_else(familylinux_common::policy::default_catalog);
                 tracker = Tracker::new(Path::new(PROC), Users::from_policy(&state), &catalog);
                 tracker.resync(&state);
                 tracker.publish(&state);

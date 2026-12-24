@@ -1,0 +1,14 @@
+[
+  {
+    "id": "minecraft",
+    "name": "Minecraft",
+    "category": "game",
+    "rules": [{ "cmdlineRegex": "net\\.minecraft" }]
+  },
+  {
+    "id": "roblox",
+    "name": "Roblox",
+    "category": "game",
+    "rules": [{ "cmdlineRegex": "(?i)roblox" }, { "cmdlineRegex": "org\\.vinegarhq\\.Sober|/sober( |$)" }]
+  }
+]

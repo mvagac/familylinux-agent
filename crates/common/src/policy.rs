@@ -497,6 +497,24 @@ pub struct AppDefinition {
     pub rules: Vec<MatchRule>,
 }
 
+/// The apps the agent knows without a server: those `.desktop` files, Steam and Wine do not name (games started
+/// through Java or a launcher). The policy's `appCatalog` adds to it and overrides an entry with the same id.
+pub fn default_catalog() -> Vec<AppDefinition> {
+    serde_json::from_str(include_str!("catalog.json")).unwrap_or_default()
+}
+
+impl Policy {
+    /// The built-in catalog with the policy's own entries.
+    pub fn catalog(&self) -> Vec<AppDefinition> {
+        let mut catalog: Vec<AppDefinition> = default_catalog()
+            .into_iter()
+            .filter(|d| !self.app_catalog.iter().any(|own| own.id == d.id))
+            .collect();
+        catalog.extend(self.app_catalog.iter().cloned());
+        catalog
+    }
+}
+
 /// A process belongs to the app when every given field matches.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -797,6 +815,23 @@ mod tests {
         assert!(!firefox.matches("desktop:firefox-esr", "browser"));
         assert_eq!(firefox.to_string(), "app:desktop:firefox");
         assert!(AppMatch::try_from("firefox".to_string()).is_err());
+    }
+
+    #[test]
+    fn the_built_in_catalog() {
+        let defaults = default_catalog();
+        assert!(defaults.iter().any(|d| d.id == "minecraft"), "{defaults:?}");
+        let mut p = Policy::new("UTC", "en");
+        assert_eq!(p.catalog().len(), defaults.len());
+        p.app_catalog.push(AppDefinition {
+            id: "minecraft".into(),
+            name: "Minecraft (Java)".into(),
+            category: "game".into(),
+            rules: vec![],
+        });
+        let catalog = p.catalog();
+        assert_eq!(catalog.len(), defaults.len());
+        assert!(catalog.iter().any(|d| d.name == "Minecraft (Java)"));
     }
 
     #[test]
