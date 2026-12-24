@@ -1,0 +1,73 @@
+# FamilyLinux agent
+
+The native part of FamilyLinux. A root daemon on the child's computer that tracks sessions and apps,
+counts screen time and enforces the policy. Design: [`../docs/agent.md`](../docs/agent.md).
+
+## Layout
+
+```
+crates/common   familylinux-common: config, policy document, agent ↔ server protocol, local IPC types
+crates/agent    familylinux-agent: the daemon (one module per part, see src/main.rs)
+crates/cli      familylinux: CLI for everyone (status), children (redeem), and root (enroll)
+examples/       policy.json: example policy, also used by the tests
+packaging/      systemd unit and default config for the .deb
+dev/            configuration for running from the source tree without root
+```
+
+Agent modules (`crates/agent/src`):
+
+| Module | Part | Status |
+|---|---|---|
+| `ipc` | local Unix socket for the CLI and PAM helper | ✅ works (status; redeem/enroll answer "not yet") |
+| `state` | shared state, shutdown signal | ✅ |
+| `sessions` | logind over D-Bus | phase 0 spike |
+| `processes` | proc connector exec/exit, app matching | phase 0 spike |
+| `input` | last keyboard/mouse activity (evdev) | phase 0 spike |
+| `notifier` | notifications on the child's session bus | phase 0 spike |
+| `network` | nftables per child | phase 0 spike |
+| `enforcer` | warn, lock, logout, kill, PAM deny | phase 0 spike (PAM), phase 1 |
+| `accounting` | screen-time counting, ledger | phase 1 |
+| `store` | SQLite | phase 1 |
+| `dns` | DNS proxy | phase 4 |
+| `uplink` | WebSocket to the server | phase 2 |
+
+## Development
+
+```sh
+cargo build
+cargo test
+cargo clippy --all-targets
+cargo fmt
+```
+
+Run without root (tracking and enforcement are inactive, but the socket and policy loading work):
+
+```sh
+cargo run -p familylinux-agent -- --config dev/agent.toml          # the agent
+cargo run -p familylinux -- --socket target/dev/agent.sock status  # in another terminal
+cargo run -p familylinux-agent -- --config dev/agent.toml --check  # just check config + policy
+```
+
+Log level: `log_level` in the config, or `RUST_LOG=familylinux_agent=trace`.
+
+## Packaging
+
+```sh
+cargo install cargo-deb          # once
+cargo build --release
+cargo deb -p familylinux-agent --no-build
+# → target/debian/familylinux-agent_<version>-1_amd64.deb
+```
+
+The package installs `/usr/sbin/familylinux-agent`, `/usr/bin/familylinux`,
+`/etc/familylinux/agent.toml` (a conffile), and the systemd unit `familylinux-agent.service`
+(not enabled automatically yet: there are no maintainer scripts so far).
+
+The binaries link against glibc ≥ 2.34 (Debian 12+, Ubuntu 22.04+). A fully static musl
+build (`x86_64-unknown-linux-musl`) is an option if older distributions are needed.
+
+## Rules
+
+- No `unsafe` (workspace lint). If a spike needs it (netlink, evdev), it goes behind a small, reviewed module.
+- Secrets (enrollment and offline codes, device secret) are never logged.
+- The agent accepts only the message types in `familylinux_common::protocol` (ADR-005).

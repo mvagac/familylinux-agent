@@ -1,0 +1,181 @@
+//! FamilyLinux agent: runs as root on the child's computer, tracks sessions and apps,
+//! counts screen time and enforces the policy. Design: `docs/agent.md`.
+
+mod accounting;
+mod dns;
+mod enforcer;
+mod input;
+mod ipc;
+mod network;
+mod notifier;
+mod processes;
+mod sessions;
+mod state;
+mod store;
+mod uplink;
+
+use std::io::IsTerminal;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Context;
+use clap::Parser;
+use familylinux_common::config::AgentConfig;
+use familylinux_common::{VERSION, paths};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::JoinSet;
+use tracing::{error, info, warn};
+use tracing_subscriber::EnvFilter;
+
+use crate::state::{AgentState, Shutdown};
+
+#[derive(Parser)]
+#[command(
+    name = "familylinux-agent",
+    version,
+    about = "FamilyLinux agent (runs as root under systemd)"
+)]
+struct Args {
+    /// The configuration file.
+    #[arg(long, default_value = paths::CONFIG_FILE)]
+    config: PathBuf,
+    /// Check the configuration and the policy, then exit.
+    #[arg(long)]
+    check: bool,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let (config, from_file) = AgentConfig::load_or_default(&args.config)?;
+    init_logging(&config.log_level);
+    if !from_file {
+        warn!(path = %args.config.display(), "no configuration file, using the defaults");
+    }
+    let policy = state::load_local_policy(&config)?;
+
+    if args.check {
+        println!("Configuration OK ({})", args.config.display());
+        match &policy {
+            Some(p) => println!(
+                "Policy OK: version {}, {} children",
+                p.version,
+                p.children.len()
+            ),
+            None => println!("No local policy (it comes from the server)"),
+        }
+        return Ok(());
+    }
+
+    info!(version = VERSION, server = ?config.server_url, "starting");
+    if !running_as_root() {
+        warn!("not running as root: tracking and enforcement will not work (fine for development)");
+    }
+
+    let state = Arc::new(AgentState::new(config, policy));
+    run(state).await
+}
+
+/// Starts every part of the agent and runs until a signal or until a part fails.
+async fn run(state: Arc<AgentState>) -> anyhow::Result<()> {
+    let (shutdown_tx, shutdown) = Shutdown::channel();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(named("ipc", ipc::run(state.clone(), shutdown.clone())));
+    tasks.spawn(named(
+        "sessions",
+        sessions::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named(
+        "processes",
+        processes::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named("input", input::run(state.clone(), shutdown.clone())));
+    tasks.spawn(named(
+        "accounting",
+        accounting::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named(
+        "enforcer",
+        enforcer::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named(
+        "notifier",
+        notifier::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named(
+        "network",
+        network::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named("dns", dns::run(state.clone(), shutdown.clone())));
+    tasks.spawn(named("store", store::run(state.clone(), shutdown.clone())));
+    tasks.spawn(named(
+        "uplink",
+        uplink::run(state.clone(), shutdown.clone()),
+    ));
+
+    let mut sigterm = signal(SignalKind::terminate()).context("cannot listen for SIGTERM")?;
+    let mut sigint = signal(SignalKind::interrupt()).context("cannot listen for SIGINT")?;
+
+    // A part ending before shutdown is a failure: exit with an error so that systemd restarts the agent.
+    let failure = tokio::select! {
+        _ = sigterm.recv() => { info!("SIGTERM, stopping"); None }
+        _ = sigint.recv() => { info!("SIGINT, stopping"); None }
+        Some(result) = tasks.join_next() => Some(describe(result)),
+    };
+
+    let _ = shutdown_tx.send(true);
+    while let Some(result) = tasks.join_next().await {
+        if let Err(message) = check(result) {
+            error!("{message}");
+        }
+    }
+
+    match failure {
+        None => {
+            info!("stopped");
+            Ok(())
+        }
+        Some(message) => anyhow::bail!("{message}"),
+    }
+}
+
+type TaskResult = (&'static str, anyhow::Result<()>);
+
+async fn named(name: &'static str, task: impl Future<Output = anyhow::Result<()>>) -> TaskResult {
+    (name, task.await)
+}
+
+fn check(result: Result<TaskResult, tokio::task::JoinError>) -> Result<(), String> {
+    match result {
+        Ok((_, Ok(()))) => Ok(()),
+        Ok((name, Err(e))) => Err(format!("{name} failed: {e:#}")),
+        Err(e) => Err(format!("a task panicked: {e}")),
+    }
+}
+
+fn describe(result: Result<TaskResult, tokio::task::JoinError>) -> String {
+    match result {
+        Ok((name, Ok(()))) => format!("{name} stopped unexpectedly"),
+        other => check(other).err().unwrap_or_default(),
+    }
+}
+
+fn init_logging(level: &str) {
+    let filter = EnvFilter::try_from_default_env()
+        .or_else(|_| EnvFilter::try_new(level))
+        .unwrap_or_else(|_| EnvFilter::new("info"));
+    // journald adds its own timestamps; colours only on a terminal
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .without_time()
+        .init();
+}
+
+fn running_as_root() -> bool {
+    std::fs::metadata("/proc/self")
+        .map(|m| m.uid() == 0)
+        .unwrap_or(false)
+}

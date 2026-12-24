@@ -1,0 +1,6 @@
+# Configuration for running the agent from the source tree without root (see README.md).
+# Paths are relative to the agent/ folder.
+policy_file = "examples/policy.json"
+state_dir = "target/dev/state"
+socket = "target/dev/agent.sock"
+log_level = "familylinux_agent=debug,info"

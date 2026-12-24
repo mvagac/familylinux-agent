@@ -1,0 +1,21 @@
+[Unit]
+Description=FamilyLinux agent (screen time and internet control)
+Documentation=https://familylinux.org
+After=dbus.service systemd-logind.service network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/familylinux-agent
+Restart=always
+RestartSec=2
+# /run/familylinux (the socket), /var/lib/familylinux (database, credentials), /etc/familylinux
+RuntimeDirectory=familylinux
+RuntimeDirectoryMode=0755
+StateDirectory=familylinux
+StateDirectoryMode=0700
+ConfigurationDirectory=familylinux
+# Hardening is added once the needed access is known (logind, netlink, nftables, /dev/input, PAM).
+
+[Install]
+WantedBy=multi-user.target

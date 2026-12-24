@@ -1,0 +1,17 @@
+[package]
+name = "familylinux"
+description = "FamilyLinux command line: remaining time, offline codes, enrollment"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+familylinux-common = { version = "0.1.0", path = "../common" }
+serde_json = "1.0.157"
+
+[lints]
+workspace = true

@@ -1,0 +1,503 @@
+//! The policy document: what each child may do. The server sends it (`policy.update`), and in
+//! standalone mode it is read from a file. Example: `examples/policy.json`.
+//!
+//! Unknown fields are ignored, so an older agent still accepts a policy from a newer server.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+
+use chrono::Weekday;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Policy {
+    pub version: u64,
+    /// IANA name, e.g. `Europe/Bratislava`. Day boundaries and time windows use it.
+    pub timezone: String,
+    /// Language of the messages shown to the child (`en`, `sk`, `de`, `es`, `fr`).
+    #[serde(default = "default_locale")]
+    pub locale: String,
+    pub children: Vec<ChildPolicy>,
+    #[serde(default)]
+    pub app_catalog: Vec<AppDefinition>,
+    /// Secret for offline override codes (base32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_override_secret: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildPolicy {
+    pub child_id: String,
+    /// Local Linux accounts of the child on this computer.
+    pub uids: Vec<u32>,
+    #[serde(default)]
+    pub daily_quota: DailyQuota,
+    /// When the child may use the computer. Empty: at any time.
+    #[serde(default)]
+    pub windows: Vec<TimeWindow>,
+    #[serde(default)]
+    pub apps: Vec<AppRule>,
+    #[serde(default)]
+    pub internet: InternetPolicy,
+    #[serde(default)]
+    pub dns: DnsPolicy,
+    /// Warn this many seconds before the time runs out.
+    #[serde(default = "default_warnings")]
+    pub warnings: Vec<u32>,
+    /// Seconds between locking the session and logging the child out.
+    #[serde(default = "default_grace")]
+    pub grace_seconds: u32,
+    /// Refuse logins when the agent cannot decide (e.g. it is not running).
+    #[serde(default = "default_true")]
+    pub fail_closed: bool,
+}
+
+impl ChildPolicy {
+    /// Whether the time windows allow using the computer at that moment.
+    pub fn allowed_at(&self, day: Weekday, time: ClockTime) -> bool {
+        self.windows.is_empty() || self.windows.iter().any(|w| w.contains(day, time))
+    }
+}
+
+/// Seconds per day, keyed by `mon`…`sun`, or `default` for the days not listed.
+/// A day without a value and without `default` is unlimited.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DailyQuota(pub BTreeMap<String, u32>);
+
+impl DailyQuota {
+    pub fn for_day(&self, day: Weekday) -> Option<u32> {
+        self.0
+            .get(day_name(day))
+            .or_else(|| self.0.get("default"))
+            .copied()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimeWindow {
+    pub days: DaySet,
+    pub from: ClockTime,
+    /// Exclusive; `24:00` is the end of the day. Windows across midnight are two windows.
+    pub to: ClockTime,
+}
+
+impl TimeWindow {
+    pub fn contains(&self, day: Weekday, time: ClockTime) -> bool {
+        self.days.contains(day) && self.from <= time && time < self.to
+    }
+}
+
+/// A time of day in minutes since midnight, written `HH:MM` (`00:00`…`24:00`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ClockTime(u16);
+
+impl ClockTime {
+    pub const END_OF_DAY: ClockTime = ClockTime(24 * 60);
+
+    pub fn new(hour: u16, minute: u16) -> Option<Self> {
+        let minutes = hour.checked_mul(60)?.checked_add(minute)?;
+        (minute < 60 && minutes <= 24 * 60).then_some(ClockTime(minutes))
+    }
+
+    pub fn minutes(self) -> u16 {
+        self.0
+    }
+}
+
+impl TryFrom<String> for ClockTime {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        let invalid = || format!("invalid time {s:?}, expected HH:MM");
+        let (h, m) = s.split_once(':').ok_or_else(invalid)?;
+        if h.len() != 2 || m.len() != 2 {
+            return Err(invalid());
+        }
+        let h: u16 = h.parse().map_err(|_| invalid())?;
+        let m: u16 = m.parse().map_err(|_| invalid())?;
+        ClockTime::new(h, m).ok_or_else(invalid)
+    }
+}
+
+impl From<ClockTime> for String {
+    fn from(t: ClockTime) -> String {
+        t.to_string()
+    }
+}
+
+impl fmt::Display for ClockTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:02}:{:02}", self.0 / 60, self.0 % 60)
+    }
+}
+
+/// A set of weekdays, written like `mon-fri`, `sat,sun`, `mon-wed,fri` or `fri-mon` (wraps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct DaySet(u8);
+
+impl DaySet {
+    pub const ALL: DaySet = DaySet(0b111_1111);
+
+    pub fn contains(self, day: Weekday) -> bool {
+        self.0 & (1 << day.num_days_from_monday()) != 0
+    }
+}
+
+impl TryFrom<String> for DaySet {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        let mut bits = 0u8;
+        for part in s.split(',').map(str::trim) {
+            let (first, last) = match part.split_once('-') {
+                Some((a, b)) => (parse_day(a.trim())?, parse_day(b.trim())?),
+                None => (parse_day(part)?, parse_day(part)?),
+            };
+            let mut day = first;
+            loop {
+                bits |= 1 << day.num_days_from_monday();
+                if day == last {
+                    break;
+                }
+                day = day.succ();
+            }
+        }
+        Ok(DaySet(bits))
+    }
+}
+
+impl From<DaySet> for String {
+    fn from(d: DaySet) -> String {
+        let mut day = Weekday::Mon;
+        let mut names = Vec::new();
+        for _ in 0..7 {
+            if d.contains(day) {
+                names.push(day_name(day));
+            }
+            day = day.succ();
+        }
+        names.join(",")
+    }
+}
+
+fn parse_day(s: &str) -> Result<Weekday, String> {
+    Ok(match s {
+        "mon" => Weekday::Mon,
+        "tue" => Weekday::Tue,
+        "wed" => Weekday::Wed,
+        "thu" => Weekday::Thu,
+        "fri" => Weekday::Fri,
+        "sat" => Weekday::Sat,
+        "sun" => Weekday::Sun,
+        _ => return Err(format!("invalid day {s:?}, expected mon…sun")),
+    })
+}
+
+pub fn day_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "mon",
+        Weekday::Tue => "tue",
+        Weekday::Wed => "wed",
+        Weekday::Thu => "thu",
+        Weekday::Fri => "fri",
+        Weekday::Sat => "sat",
+        Weekday::Sun => "sun",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRule {
+    #[serde(rename = "match")]
+    pub matcher: AppMatch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_quota: Option<u32>,
+    #[serde(default)]
+    pub blocked: bool,
+}
+
+/// `app:<id>` or `category:<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum AppMatch {
+    App(String),
+    Category(String),
+}
+
+impl TryFrom<String> for AppMatch {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        match s.split_once(':') {
+            Some(("app", id)) if !id.is_empty() => Ok(AppMatch::App(id.into())),
+            Some(("category", c)) if !c.is_empty() => Ok(AppMatch::Category(c.into())),
+            _ => Err(format!(
+                "invalid app match {s:?}, expected app:<id> or category:<name>"
+            )),
+        }
+    }
+}
+
+impl From<AppMatch> for String {
+    fn from(m: AppMatch) -> String {
+        match m {
+            AppMatch::App(id) => format!("app:{id}"),
+            AppMatch::Category(c) => format!("category:{c}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternetPolicy {
+    pub mode: InternetMode,
+    /// Used when `mode` is `schedule`.
+    #[serde(default)]
+    pub windows: Vec<TimeWindow>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InternetMode {
+    #[default]
+    On,
+    Off,
+    Schedule,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DnsPolicy {
+    pub mode: FilterMode,
+    /// `cloudflare-family`, `cleanbrowsing-family`, `adguard-family` or `system`.
+    pub upstream: String,
+    /// Ids of public blocklists from the server's catalog.
+    pub blocklists: Vec<String>,
+    /// Ids of allow bundles (for whitelist mode).
+    pub bundles: Vec<String>,
+    pub allow: Vec<String>,
+    pub block: Vec<String>,
+    pub safe_search: bool,
+}
+
+impl Default for DnsPolicy {
+    fn default() -> Self {
+        Self {
+            mode: FilterMode::Blocklist,
+            upstream: "system".into(),
+            blocklists: Vec::new(),
+            bundles: Vec::new(),
+            allow: Vec::new(),
+            block: Vec::new(),
+            safe_search: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterMode {
+    /// Everything except what is blocked.
+    #[default]
+    Blocklist,
+    /// Nothing except what is allowed.
+    Whitelist,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDefinition {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub rules: Vec<MatchRule>,
+}
+
+/// A process belongs to the app when every given field matches.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MatchRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comm: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cmdline_regex: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid policy: {}", .0.join("; "))]
+pub struct PolicyError(pub Vec<String>);
+
+impl Policy {
+    pub fn from_json(text: &str) -> Result<Self, PolicyError> {
+        let policy: Policy =
+            serde_json::from_str(text).map_err(|e| PolicyError(vec![e.to_string()]))?;
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    /// Checks what the types alone cannot.
+    pub fn validate(&self) -> Result<(), PolicyError> {
+        let mut problems = Vec::new();
+        let mut uids = HashSet::new();
+        let mut child_ids = HashSet::new();
+        for child in &self.children {
+            if !child_ids.insert(&child.child_id) {
+                problems.push(format!("child {} is listed twice", child.child_id));
+            }
+            for uid in &child.uids {
+                if *uid == 0 {
+                    problems.push(format!(
+                        "child {}: uid 0 (root) cannot be a child",
+                        child.child_id
+                    ));
+                }
+                if !uids.insert(*uid) {
+                    problems.push(format!("uid {uid} belongs to more than one child"));
+                }
+            }
+            for key in child.daily_quota.0.keys() {
+                if key != "default" && parse_day(key).is_err() {
+                    problems.push(format!(
+                        "child {}: invalid quota day {key:?}",
+                        child.child_id
+                    ));
+                }
+            }
+            for w in child.windows.iter().chain(&child.internet.windows) {
+                if w.from >= w.to {
+                    problems.push(format!(
+                        "child {}: window {}–{} ends before it starts (split windows across midnight)",
+                        child.child_id, w.from, w.to
+                    ));
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(PolicyError(problems))
+        }
+    }
+
+    pub fn child_of_uid(&self, uid: u32) -> Option<&ChildPolicy> {
+        self.children.iter().find(|c| c.uids.contains(&uid))
+    }
+}
+
+fn default_locale() -> String {
+    "en".into()
+}
+
+fn default_warnings() -> Vec<u32> {
+    vec![600, 300, 60]
+}
+
+fn default_grace() -> u32 {
+    60
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../../../examples/policy.json");
+
+    fn t(s: &str) -> ClockTime {
+        ClockTime::try_from(s.to_string()).expect("valid time")
+    }
+
+    #[test]
+    fn example_policy_is_valid() {
+        let policy = Policy::from_json(EXAMPLE).expect("example policy");
+        let child = policy.child_of_uid(1001).expect("child with uid 1001");
+        assert_eq!(child.daily_quota.for_day(Weekday::Mon), Some(7200));
+        assert_eq!(child.daily_quota.for_day(Weekday::Sat), Some(14400));
+        assert_eq!(child.daily_quota.for_day(Weekday::Wed), Some(7200));
+        assert_eq!(child.apps[1].matcher, AppMatch::App("roblox".into()));
+        assert_eq!(child.dns.mode, FilterMode::Blocklist);
+    }
+
+    #[test]
+    fn policy_survives_a_round_trip() {
+        let policy = Policy::from_json(EXAMPLE).expect("example policy");
+        let json = serde_json::to_string(&policy).expect("serializes");
+        assert_eq!(Policy::from_json(&json).expect("parses again"), policy);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let json = r#"{"version":1,"timezone":"UTC","children":[],"someFutureField":true}"#;
+        assert!(Policy::from_json(json).is_ok());
+    }
+
+    #[test]
+    fn day_sets() {
+        let d = DaySet::try_from("mon-fri".to_string()).expect("valid");
+        assert!(d.contains(Weekday::Mon) && d.contains(Weekday::Fri) && !d.contains(Weekday::Sat));
+        let wrap = DaySet::try_from("fri-mon".to_string()).expect("valid");
+        assert_eq!(String::from(wrap), "mon,fri,sat,sun");
+        let list = DaySet::try_from("mon, wed-thu".to_string()).expect("valid");
+        assert_eq!(String::from(list), "mon,wed,thu");
+        assert!(DaySet::try_from("monday".to_string()).is_err());
+    }
+
+    #[test]
+    fn clock_times() {
+        assert_eq!(t("00:00").minutes(), 0);
+        assert_eq!(t("24:00"), ClockTime::END_OF_DAY);
+        assert_eq!(t("07:05").to_string(), "07:05");
+        for bad in ["24:01", "7:00", "12:60", "12-00", "ab:cd"] {
+            assert!(
+                ClockTime::try_from(bad.to_string()).is_err(),
+                "{bad} should be invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn time_windows() {
+        let w = TimeWindow {
+            days: DaySet::try_from("mon-fri".to_string()).expect("valid"),
+            from: t("14:00"),
+            to: t("20:00"),
+        };
+        assert!(w.contains(Weekday::Tue, t("14:00")));
+        assert!(w.contains(Weekday::Tue, t("19:59")));
+        assert!(!w.contains(Weekday::Tue, t("20:00")));
+        assert!(!w.contains(Weekday::Sat, t("15:00")));
+    }
+
+    #[test]
+    fn no_windows_means_always_allowed() {
+        let mut policy = Policy::from_json(EXAMPLE).expect("example policy");
+        let child = &mut policy.children[0];
+        assert!(!child.allowed_at(Weekday::Mon, t("03:00")));
+        child.windows.clear();
+        assert!(child.allowed_at(Weekday::Mon, t("03:00")));
+    }
+
+    #[test]
+    fn validation_finds_problems() {
+        let json = r#"{"version":1,"timezone":"UTC","children":[
+            {"childId":"a","uids":[1001,0],"dailyQuota":{"monday":60},
+             "windows":[{"days":"mon","from":"20:00","to":"08:00"}]},
+            {"childId":"b","uids":[1001]}]}"#;
+        let err = Policy::from_json(json).expect_err("invalid");
+        let text = err.to_string();
+        assert!(text.contains("uid 0"), "{text}");
+        assert!(text.contains("more than one child"), "{text}");
+        assert!(text.contains("\"monday\""), "{text}");
+        assert!(text.contains("across midnight"), "{text}");
+    }
+}

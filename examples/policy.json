@@ -1,0 +1,50 @@
+{
+  "version": 42,
+  "timezone": "Europe/Bratislava",
+  "locale": "sk",
+  "children": [
+    {
+      "childId": "c1",
+      "uids": [1001],
+      "dailyQuota": { "mon": 7200, "sat": 14400, "sun": 14400, "default": 7200 },
+      "windows": [
+        { "days": "mon-fri", "from": "14:00", "to": "20:00" },
+        { "days": "sat-sun", "from": "08:00", "to": "21:00" }
+      ],
+      "apps": [
+        { "match": "category:game", "dailyQuota": 3600 },
+        { "match": "app:roblox", "blocked": true }
+      ],
+      "internet": {
+        "mode": "schedule",
+        "windows": [{ "days": "mon-sun", "from": "07:00", "to": "20:30" }]
+      },
+      "dns": {
+        "mode": "blocklist",
+        "upstream": "cloudflare-family",
+        "blocklists": ["gambling"],
+        "bundles": [],
+        "allow": [],
+        "block": ["tiktok.com"],
+        "safeSearch": true
+      },
+      "warnings": [600, 300, 60],
+      "graceSeconds": 60,
+      "failClosed": true
+    }
+  ],
+  "appCatalog": [
+    {
+      "id": "minecraft",
+      "name": "Minecraft",
+      "category": "game",
+      "rules": [{ "cmdlineRegex": "net\\.minecraft" }]
+    },
+    {
+      "id": "roblox",
+      "name": "Roblox",
+      "category": "game",
+      "rules": [{ "cmdlineRegex": "(?i)roblox" }]
+    }
+  ]
+}

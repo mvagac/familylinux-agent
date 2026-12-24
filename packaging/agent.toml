@@ -1,0 +1,12 @@
+# FamilyLinux agent configuration.
+# After a change: sudo systemctl restart familylinux-agent
+
+# The server. Set by "sudo familylinux enroll <code>"; without it the agent runs standalone
+# and takes its policy from policy_file.
+#server_url = "https://familylinux.org"
+
+# Standalone mode: the policy as JSON (see /usr/share/doc/familylinux-agent/examples/policy.json).
+#policy_file = "/etc/familylinux/policy.json"
+
+# Log filter; logs go to the journal: journalctl -u familylinux-agent
+#log_level = "info"

@@ -1,0 +1,39 @@
+[package]
+name = "familylinux-agent"
+description = "FamilyLinux agent: tracks and enforces kids' computer time on Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+familylinux-common = { version = "0.1.0", path = "../common" }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "signal", "net", "io-util", "time", "sync", "fs"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[lints]
+workspace = true
+
+# Debian package: cargo deb -p familylinux-agent (after cargo build --release)
+[package.metadata.deb]
+name = "familylinux-agent"
+maintainer = "FamilyLinux <dev@familylinux.org>"
+section = "admin"
+priority = "optional"
+depends = "$auto, systemd, nftables"
+extended-description = """\
+Tracks screen time, apps and websites of child accounts and enforces the limits set by \
+parents at familylinux.org. Runs as root under systemd."""
+conf-files = ["/etc/familylinux/agent.toml"]
+assets = [
+    ["target/release/familylinux-agent", "usr/sbin/", "755"],
+    ["target/release/familylinux", "usr/bin/", "755"],
+    ["../../packaging/agent.toml", "etc/familylinux/agent.toml", "644"],
+    ["../../packaging/familylinux-agent.service", "usr/lib/systemd/system/", "644"],
+    ["../../examples/policy.json", "usr/share/doc/familylinux-agent/examples/", "644"],
+]
