@@ -6,11 +6,12 @@ use std::time::Instant;
 use anyhow::Context;
 use familylinux_common::VERSION;
 use familylinux_common::config::AgentConfig;
-use familylinux_common::ipc::{ChildStatus, InputStatus, SessionStatus, StatusReport};
+use familylinux_common::ipc::{AppStatus, ChildStatus, InputStatus, SessionStatus, StatusReport};
 use familylinux_common::policy::Policy;
 use tokio::sync::watch;
 
 use crate::input::InputActivity;
+use crate::processes::AppMap;
 use crate::sessions::{SessionMap, SessionSnapshot};
 
 pub struct AgentState {
@@ -21,6 +22,8 @@ pub struct AgentState {
     pub sessions: watch::Sender<SessionMap>,
     /// Last keyboard/mouse activity, updated by the input tracker.
     pub input: InputActivity,
+    /// Running apps per uid, published by the process tracker.
+    pub apps: watch::Sender<AppMap>,
 }
 
 impl AgentState {
@@ -31,6 +34,7 @@ impl AgentState {
             policy: RwLock::new(policy),
             sessions: watch::Sender::new(SessionMap::new()),
             input: InputActivity::new(),
+            apps: watch::Sender::new(AppMap::new()),
         }
     }
 
@@ -76,8 +80,27 @@ impl AgentState {
                 .filter(|s| visible(s.uid))
                 .map(session_status)
                 .collect(),
+            apps: self.app_statuses(visible),
             input: (caller_uid == Some(0)).then(|| self.input_status()),
         }
+    }
+
+    pub fn app_statuses(&self, visible: impl Fn(u32) -> bool) -> Vec<AppStatus> {
+        self.apps
+            .borrow()
+            .iter()
+            .filter(|(uid, _)| visible(**uid))
+            .flat_map(|(uid, apps)| {
+                apps.values().map(move |a| AppStatus {
+                    uid: *uid,
+                    id: a.id.clone(),
+                    name: a.name.clone(),
+                    category: a.category.clone(),
+                    processes: a.pids.len() as u32,
+                    running_seconds: a.since.elapsed().as_secs(),
+                })
+            })
+            .collect()
     }
 
     pub fn input_status(&self) -> InputStatus {

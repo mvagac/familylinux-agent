@@ -39,9 +39,22 @@ pub struct StatusReport {
     /// Login sessions (root sees all, anyone else only their own).
     #[serde(default)]
     pub sessions: Vec<SessionStatus>,
+    /// Running apps (root sees all users, anyone else only their own).
+    #[serde(default)]
+    pub apps: Vec<AppStatus>,
     /// Keyboard/mouse activity (root only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<InputStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppStatus {
+    pub uid: u32,
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub processes: u32,
+    pub running_seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +134,7 @@ mod tests {
                 remaining_seconds: Some(3600),
             }],
             sessions: vec![],
+            apps: vec![],
             input: None,
         });
         let line = encode(&resp);

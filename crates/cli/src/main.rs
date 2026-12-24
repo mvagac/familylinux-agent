@@ -131,6 +131,19 @@ fn print_status(report: &StatusReport) {
             println!("Input: the agent cannot read the input devices (it must run as root)");
         }
     }
+    if !report.apps.is_empty() {
+        println!("Apps:");
+        for a in &report.apps {
+            println!(
+                "  uid {:<6} {:<28} {:<13} {} processes, running {}",
+                a.uid,
+                a.name,
+                a.category,
+                a.processes,
+                format_duration(a.running_seconds)
+            );
+        }
+    }
     if !report.sessions.is_empty() {
         println!("Sessions:");
         println!(

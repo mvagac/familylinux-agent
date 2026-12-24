@@ -21,7 +21,7 @@ Agent modules (`crates/agent/src`):
 | `ipc` | local Unix socket for the CLI and PAM helper | ✅ works (status with children and sessions; redeem/enroll answer "not yet") |
 | `state` | shared state, shutdown signal | ✅ |
 | `sessions`, `logind` | logind over D-Bus: sessions, active/locked/idle, lock/terminate | ✅ spike done (`docs/spikes/logind.md`) |
-| `processes` | proc connector exec/exit, app matching | phase 0 spike |
+| `processes`, `proc_events`, `procfs`, `apps` | kernel process events, `/proc`, app identification | ✅ spike done (`docs/spikes/processes.md`) |
 | `input` | last keyboard/mouse/touch/gamepad activity (evdev) | ✅ spike done (`docs/spikes/input.md`) |
 | `notifier` | notifications on the child's session bus | phase 0 spike |
 | `network` | nftables per child | phase 0 spike |
@@ -47,6 +47,8 @@ cargo run -p familylinux-agent -- --config dev/agent.toml          # the agent
 cargo run -p familylinux -- --socket target/dev/agent.sock status  # in another terminal
 cargo run -p familylinux-agent -- --config dev/agent.toml --check  # just check config + policy
 ```
+
+Running apps of every regular user: `./target/debug/familylinux-agent --config dev/agent.toml --probe-processes 10`
 
 Input devices (needs root): `sudo ./target/debug/familylinux-agent --config dev/agent.toml --probe-input 30`
 

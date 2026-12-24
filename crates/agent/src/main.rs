@@ -2,6 +2,7 @@
 //! counts screen time and enforces the policy. Design: `docs/agent.md`.
 
 mod accounting;
+mod apps;
 mod dns;
 mod enforcer;
 mod input;
@@ -9,7 +10,9 @@ mod ipc;
 mod logind;
 mod network;
 mod notifier;
+mod proc_events;
 mod processes;
+mod procfs;
 mod sessions;
 mod state;
 mod store;
@@ -47,6 +50,10 @@ struct Args {
     /// Development: follow only the input devices for this many seconds and print the activity (needs root).
     #[arg(long, value_name = "SECONDS")]
     probe_input: Option<u64>,
+    /// Development: follow only the processes of every regular user for this many seconds and print
+    /// apps starting and ending (root for kernel events, otherwise /proc is scanned).
+    #[arg(long, value_name = "SECONDS")]
+    probe_processes: Option<u64>,
 }
 
 #[tokio::main]
@@ -78,10 +85,36 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let state = Arc::new(AgentState::new(config, policy));
-    match args.probe_input {
-        Some(seconds) => probe_input(state, seconds).await,
-        None => run(state).await,
+    match (args.probe_input, args.probe_processes) {
+        (Some(seconds), _) => probe_input(state, seconds).await,
+        (_, Some(seconds)) => probe_processes(state, seconds).await,
+        _ => run(state).await,
     }
+}
+
+/// Runs only the process tracker for every regular user, then prints the running apps.
+async fn probe_processes(state: Arc<AgentState>, seconds: u64) -> anyhow::Result<()> {
+    let (shutdown_tx, shutdown) = Shutdown::channel();
+    let task = tokio::spawn(processes::run_for(
+        state.clone(),
+        shutdown,
+        processes::Users::AllRegular,
+    ));
+    tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+    let _ = shutdown_tx.send(true);
+    task.await??;
+    println!("Running apps after {seconds} s:");
+    println!(
+        "  {:>6}  {:<40} {:<28} {:<13} {:>5} {:>7}",
+        "UID", "ID", "NAME", "CATEGORY", "PROCS", "RUNNING"
+    );
+    for a in state.app_statuses(|_| true) {
+        println!(
+            "  {:>6}  {:<40} {:<28} {:<13} {:>5} {:>6}s",
+            a.uid, a.id, a.name, a.category, a.processes, a.running_seconds
+        );
+    }
+    Ok(())
 }
 
 /// Runs only the input tracker and prints the activity once a second.
