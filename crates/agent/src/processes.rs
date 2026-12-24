@@ -251,14 +251,16 @@ impl Tracker {
             }
             ProcEvent::Exec { tgid, .. }
             | ProcEvent::Uid { tgid, .. }
-            | ProcEvent::Comm { tgid, .. } => match self.examine(tgid) {
-                Some(t) => {
-                    self.procs.insert(tgid, t);
-                }
-                None => {
-                    self.procs.remove(&tgid);
-                }
-            },
+            | ProcEvent::Comm { tgid, .. } => {
+                let new = self.examine(tgid);
+                let new_app = new.as_ref().and_then(|t| t.app.as_ref());
+                let old = match new.clone() {
+                    Some(t) => self.procs.insert(tgid, t),
+                    None => self.procs.remove(&tgid),
+                };
+                // publish at once when the process's app changed (a new app started, or it became another)
+                self.dirty |= old.as_ref().and_then(|t| t.app.as_ref()) != new_app;
+            }
             ProcEvent::Exit { pid, tgid } if pid == tgid => {
                 self.dirty |= self.procs.remove(&tgid).is_some_and(|t| t.app.is_some());
             }
@@ -373,5 +375,37 @@ mod tests {
         let state = AgentState::new(Default::default(), None);
         tracker.resync(&state);
         assert!(tracker.procs.contains_key(&std::process::id()));
+    }
+
+    #[test]
+    fn an_app_started_later_is_published_at_once() {
+        use std::os::unix::process::CommandExt;
+        let uid = procfs::read(Path::new("/proc"), std::process::id())
+            .expect("self")
+            .uid;
+        let catalog = familylinux_common::policy::default_catalog();
+        let mut tracker = Tracker::new(
+            Path::new("/proc"),
+            Users::Only(HashSet::from([uid])),
+            &catalog,
+        );
+        let state = AgentState::new(Default::default(), None);
+        tracker.resync(&state);
+        assert!(!tracker.dirty);
+        // spawn returns after the exec, like the kernel's exec event
+        let mut game = std::process::Command::new("sleep")
+            .arg0("net.minecraft.client.main.Main")
+            .arg("30")
+            .spawn()
+            .expect("sleep");
+        tracker.handle(ProcEvent::Exec {
+            pid: game.id(),
+            tgid: game.id(),
+        });
+        let _ = game.kill();
+        let _ = game.wait();
+        assert!(tracker.dirty, "the new app waits for the next resync");
+        tracker.publish(&state);
+        assert!(state.apps.borrow()[&uid].contains_key("minecraft"));
     }
 }
