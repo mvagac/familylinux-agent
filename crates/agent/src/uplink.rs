@@ -357,13 +357,26 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
         }
         let error = match outcome {
             Ok(()) => "the server closed the connection".to_owned(),
-            Err(Failure { message, refused }) => {
-                if refused {
-                    // removed on the website: no point asking often (a parent may add it back)
+            Err(Failure {
+                refused: true,
+                message,
+            }) => {
+                // removed on the website (the answer comes from the server itself: TLS, or localhost): standalone
+                // again, keeping the policy it has; a parent who wants it back enrolls it with a new code
+                warn!(
+                    server = credentials.server,
+                    "{message}: unenrolling, the computer runs standalone now"
+                );
+                if let Err(e) = unenroll(&state) {
+                    warn!("{e}");
                     backoff = BACKOFF_MAX;
+                } else {
+                    backoff = BACKOFF_MIN;
+                    continue;
                 }
                 message
             }
+            Err(Failure { message, .. }) => message,
         };
         state.uplink.status.send_replace(LinkStatus {
             connected: false,
@@ -395,7 +408,8 @@ fn jitter(delay: Duration) -> Duration {
 }
 
 /// One connection, until it breaks: `Ok` when the server closed it, otherwise why it failed.
-/// Why a connection ended; `refused`: the server does not accept this device any more.
+/// Why a connection ended; `refused`: the server does not accept this device any more (removed on the website),
+/// so the agent unenrolls.
 struct Failure {
     message: String,
     refused: bool,
