@@ -483,8 +483,8 @@ async fn session(state: Arc<AgentState>, credentials: &Credentials) -> Result<()
         .send(Message::text(envelope("hello", hello(&state), started)))
         .await
         .map_err(|e| format!("connection lost: {e}"))?;
+    // the first tick is immediate: the website shows the children's status right after connecting
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
-    heartbeat.tick().await;
     let mut last_heard = Instant::now();
     loop {
         tokio::select! {
@@ -500,6 +500,11 @@ async fn session(state: Arc<AgentState>, credentials: &Credentials) -> Result<()
             Some((kind, payload)) = outgoing.recv() => {
                 socket
                     .send(Message::text(envelope(kind, payload, started)))
+                    .await
+                    .map_err(|e| format!("connection lost: {e}"))?;
+                // a command or new rules changed the time left: show it on the website now, not in 30 s
+                socket
+                    .send(Message::text(envelope("heartbeat", heartbeat_payload(&state), started)))
                     .await
                     .map_err(|e| format!("connection lost: {e}"))?;
             }
