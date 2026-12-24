@@ -31,8 +31,6 @@ use crate::state::{AgentState, Shutdown, lock_test_key};
 const TICK: Duration = Duration::from_secs(1);
 /// How long a lock may take before it counts as not working.
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
-/// While out of time, sessions that are still (or again) there are ended this often.
-const RETERMINATE: Duration = Duration::from_secs(2);
 const DBUS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A request from the socket, answered with a message for the CLI.
@@ -76,6 +74,9 @@ pub struct ChildState {
     /// Warning thresholds (seconds) already shown.
     warned: BTreeSet<u32>,
     phase: Phase,
+    /// Sessions already ended while out of time. They may stay listed (`closing`, or not yet) for a while after
+    /// the logout; only a session not in here is a new login to end.
+    ended: BTreeSet<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -86,8 +87,8 @@ enum Phase {
     Grace { until: Instant },
     /// Locked (or asked to lock at `requested`, not confirmed yet).
     Locked { requested: Option<Instant> },
-    /// Logged out at `at`; sessions that show up again are ended (`reported`: that was recorded once).
-    LoggedOut { at: Instant, reported: bool },
+    /// Logged out; new sessions are ended at once (`reported`: a new login was recorded once).
+    LoggedOut { reported: bool },
 }
 
 /// Decides what to do for one child now. `sessions` are all current sessions (the child's are picked here).
@@ -118,6 +119,7 @@ pub fn plan(
             actions.push(event("limit-cancelled", "more time was given"));
         }
         st.phase = Phase::Normal;
+        st.ended.clear();
         match remaining {
             None => st.warned.clear(),
             Some(left) => warn(child, left, &mine, st, &mut actions),
@@ -131,10 +133,7 @@ pub fn plan(
     };
     if mine.is_empty() {
         if let Phase::Grace { .. } = st.phase {
-            st.phase = Phase::LoggedOut {
-                at: now,
-                reported: false,
-            }; // logged out by themselves
+            st.phase = Phase::LoggedOut { reported: false }; // logged out by themselves
         }
         return actions;
     }
@@ -169,11 +168,9 @@ pub fn plan(
         }
         (Phase::Grace { until }, _) if now >= until => {
             terminate(&uids, &mut actions);
+            st.ended.extend(mine.iter().map(|s| s.id.clone()));
             actions.push(event("logout", reason));
-            st.phase = Phase::LoggedOut {
-                at: now,
-                reported: false,
-            };
+            st.phase = Phase::LoggedOut { reported: false };
         }
         (Phase::Grace { .. }, _) => {}
         (Phase::Normal, LimitAction::Lock) => {
@@ -203,10 +200,8 @@ pub fn plan(
                         "the screen did not lock; logging out instead",
                     ));
                     terminate(&uids, &mut actions);
-                    Phase::LoggedOut {
-                        at: now,
-                        reported: false,
-                    }
+                    st.ended.extend(mine.iter().map(|s| s.id.clone()));
+                    Phase::LoggedOut { reported: false }
                 }
                 (true, Some(at)) => Phase::Locked {
                     requested: Some(at),
@@ -220,16 +215,19 @@ pub fn plan(
                 }
             };
         }
-        (Phase::LoggedOut { at, reported }, _) => {
-            if now.duration_since(at) >= RETERMINATE {
+        (Phase::LoggedOut { reported }, _) => {
+            let new: Vec<&SessionSnapshot> = mine
+                .iter()
+                .copied()
+                .filter(|s| !st.ended.contains(&s.id))
+                .collect();
+            if !new.is_empty() {
                 if !reported {
                     actions.push(event("logout", "logged in again while out of time"));
                 }
-                terminate(&uids, &mut actions);
-                st.phase = Phase::LoggedOut {
-                    at: now,
-                    reported: true,
-                };
+                terminate(&session_uids(&new), &mut actions);
+                st.ended.extend(new.iter().map(|s| s.id.clone()));
+                st.phase = Phase::LoggedOut { reported: true };
             }
         }
     }
@@ -662,7 +660,8 @@ mod tests {
             )),
             vec!["terminate 1001", "kill 1001", "event logout"]
         );
-        // closing: not interactive any more
+        // the ended session is still listed (not closing yet), then closing: nothing more to do
+        assert!(plan(&child, &out, &[&s], &mut st, t0 + Duration::from_secs(62)).is_empty());
         let closing = SessionSnapshot {
             state: "closing".into(),
             ..s.clone()
@@ -688,6 +687,28 @@ mod tests {
                 t0 + Duration::from_secs(80)
             )),
             vec!["event logout", "terminate 1001", "kill 1001"]
+        );
+        // still listed a while after: not ended again, and the event is not repeated for the next login
+        assert!(
+            plan(
+                &child,
+                &out,
+                &[&again],
+                &mut st,
+                t0 + Duration::from_secs(90)
+            )
+            .is_empty()
+        );
+        let third = session("6", 1001);
+        assert_eq!(
+            kinds(&plan(
+                &child,
+                &out,
+                &[&again, &third],
+                &mut st,
+                t0 + Duration::from_secs(95)
+            )),
+            vec!["terminate 1001", "kill 1001"]
         );
     }
 
