@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use familylinux_common::ipc::{self, IpcRequest, IpcResponse, MAX_LINE};
+use familylinux_common::policy::InternetMode;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tracing::{debug, info, warn};
@@ -106,6 +107,27 @@ fn respond(state: &AgentState, caller_uid: Option<u32>, request: IpcRequest) -> 
             message: "enrolling needs root: run it with sudo".into(),
         },
         IpcRequest::Enroll { .. } => not_yet("enrollment comes in phase 2"),
+        IpcRequest::SetInternet { .. } if caller_uid != Some(0) => IpcResponse::Error {
+            message: "changing the policy needs root: run it with sudo".into(),
+        },
+        IpcRequest::SetInternet { child_id, mode } => {
+            let edit = state.edit_policy(|policy| {
+                let child = policy
+                    .child_mut(&child_id)
+                    .ok_or_else(|| format!("no child {child_id:?} in the policy"))?;
+                child.internet.mode = mode;
+                Ok(())
+            });
+            match edit {
+                Ok(()) => {
+                    info!(child = %child_id, ?mode, "internet changed from the command line");
+                    IpcResponse::Ok {
+                        message: format!("internet of {child_id}: {}", mode_name(mode)),
+                    }
+                }
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
     }
 }
 
@@ -114,6 +136,15 @@ fn kind(request: &IpcRequest) -> &'static str {
         IpcRequest::Status => "status",
         IpcRequest::Redeem { .. } => "redeem",
         IpcRequest::Enroll { .. } => "enroll",
+        IpcRequest::SetInternet { .. } => "set_internet",
+    }
+}
+
+fn mode_name(mode: InternetMode) -> &'static str {
+    match mode {
+        InternetMode::On => "on",
+        InternetMode::Off => "off",
+        InternetMode::Schedule => "by the schedule",
     }
 }
 

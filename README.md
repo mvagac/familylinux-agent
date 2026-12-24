@@ -24,11 +24,10 @@ Agent modules (`crates/agent/src`):
 | `processes`, `proc_events`, `procfs`, `apps` | kernel process events, `/proc`, app identification | ✅ spike done (`docs/spikes/processes.md`) |
 | `input` | last keyboard/mouse/touch/gamepad activity (evdev) | ✅ spike done (`docs/spikes/input.md`) |
 | `notifier`, `passwd` | notifications on the child's session bus (a helper running as the child) | ✅ spike done (`docs/spikes/notifier.md`) |
-| `network` | nftables per child | phase 0 spike |
 | `enforcer` | warn, lock, logout, kill, PAM deny | phase 0 spike (PAM), phase 1 |
 | `accounting` | screen-time counting, ledger | phase 1 |
 | `store` | SQLite | phase 1 |
-| `dns` | DNS proxy | phase 4 |
+| `network`, `dns`, `dnsmsg` | nftables rules per child, DNS proxy | ✅ spike done (`docs/spikes/network.md`) |
 | `uplink` | WebSocket to the server | phase 2 |
 
 ## Development
@@ -40,9 +39,11 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-Run without root (tracking and enforcement are inactive, but the socket and policy loading work):
+Run without root (tracking and enforcement are inactive, but the socket and policy loading work).
+The dev config uses a copy of the example policy, because CLI commands save changes to it:
 
 ```sh
+mkdir -p target/dev && cp examples/policy.json target/dev/policy.json   # once
 cargo run -p familylinux-agent -- --config dev/agent.toml          # the agent
 cargo run -p familylinux -- --socket target/dev/agent.sock status  # in another terminal
 cargo run -p familylinux-agent -- --config dev/agent.toml --check  # just check config + policy
@@ -51,6 +52,10 @@ cargo run -p familylinux-agent -- --config dev/agent.toml --check  # just check 
 Running apps of every regular user: `./target/debug/familylinux-agent --config dev/agent.toml --probe-processes 10`
 
 Test notification on a user's desktop (root, or your own uid): `./target/debug/familylinux-agent --config dev/agent.toml --test-notify $(id -u)`
+
+DNS proxy of the first child (works without root): `dig @127.0.0.1 -p 5301 tiktok.com`.
+Firewall rules: `./target/debug/familylinux-agent --config dev/agent.toml --print-ruleset`; with the agent
+running as root, `sudo dev/test-network.sh` tests everything as uid 1001.
 
 Input devices (needs root): `sudo ./target/debug/familylinux-agent --config dev/agent.toml --probe-input 30`
 

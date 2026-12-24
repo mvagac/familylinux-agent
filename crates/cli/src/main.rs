@@ -1,4 +1,5 @@
-//! `familylinux`: asks the local agent for the remaining time, redeems offline codes and enrolls the computer.
+//! `familylinux`: asks the local agent for the remaining time, redeems offline codes, enrolls the computer
+//! and, in standalone mode, changes the policy.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -10,6 +11,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use familylinux_common::ipc::{self, IpcRequest, IpcResponse, StatusReport};
 use familylinux_common::paths;
+use familylinux_common::policy::InternetMode;
 
 #[derive(Parser)]
 #[command(
@@ -41,6 +43,20 @@ enum Command {
         #[arg(long, default_value = "https://familylinux.org")]
         server: String,
     },
+    /// Standalone mode: turn a child's internet on or off, or back to the schedule (needs sudo).
+    Internet {
+        /// The child's id in the policy.
+        child: String,
+        #[arg(value_enum)]
+        mode: Internet,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Internet {
+    On,
+    Off,
+    Schedule,
 }
 
 fn main() -> ExitCode {
@@ -59,6 +75,18 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Status { json } => (IpcRequest::Status, json),
         Command::Redeem { code } => (IpcRequest::Redeem { code }, false),
         Command::Enroll { code, server } => (IpcRequest::Enroll { code, server }, false),
+        Command::Internet { child, mode } => {
+            let mode = match mode {
+                Internet::On => InternetMode::On,
+                Internet::Off => InternetMode::Off,
+                Internet::Schedule => InternetMode::Schedule,
+            };
+            let request = IpcRequest::SetInternet {
+                child_id: child,
+                mode,
+            };
+            (request, false)
+        }
     };
     let response = ask(&cli.socket, &request)?;
     if json {
@@ -118,7 +146,12 @@ fn print_status(report: &StatusReport) {
         } else {
             "not logged in"
         };
-        println!("  {}: {remaining} ({login})", child.child_id);
+        let internet = if child.internet {
+            "internet on"
+        } else {
+            "internet off"
+        };
+        println!("  {}: {remaining} ({login}, {internet})", child.child_id);
     }
     if let Some(input) = &report.input {
         let idle = match input.idle_seconds {

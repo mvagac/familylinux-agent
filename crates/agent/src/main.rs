@@ -4,6 +4,7 @@
 mod accounting;
 mod apps;
 mod dns;
+mod dnsmsg;
 mod enforcer;
 mod input;
 mod ipc;
@@ -59,6 +60,9 @@ struct Args {
     /// user (root, or the same user).
     #[arg(long, value_name = "UID")]
     test_notify: Option<u32>,
+    /// Development: print the nftables rules for the policy (nft JSON), then exit.
+    #[arg(long)]
+    print_ruleset: bool,
 }
 
 #[tokio::main]
@@ -85,6 +89,14 @@ async fn main() -> anyhow::Result<ExitCode> {
             ),
             None => println!("No local policy (it comes from the server)"),
         }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.print_ruleset {
+        let children = policy
+            .as_ref()
+            .map(network::child_rules)
+            .unwrap_or_default();
+        println!("{}", network::ruleset(&children));
         return Ok(ExitCode::SUCCESS);
     }
 

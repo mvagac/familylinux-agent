@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 
 use chrono::Weekday;
 use serde::{Deserialize, Serialize};
@@ -277,6 +278,26 @@ pub struct InternetPolicy {
     pub windows: Vec<TimeWindow>,
 }
 
+/// The machine's local weekday and time. The policy's `timezone` is not applied yet: the computer is assumed
+/// to run in the family's time zone.
+pub fn local_now() -> (Weekday, ClockTime) {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Local::now();
+    let time = ClockTime::new(now.hour() as u16, now.minute() as u16).unwrap_or(ClockTime(0));
+    (now.weekday(), time)
+}
+
+impl InternetPolicy {
+    /// Whether the child may use the internet at this local day and time.
+    pub fn allowed_at(&self, day: Weekday, time: ClockTime) -> bool {
+        match self.mode {
+            InternetMode::On => true,
+            InternetMode::Off => false,
+            InternetMode::Schedule => self.windows.iter().any(|w| w.contains(day, time)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InternetMode {
@@ -290,7 +311,8 @@ pub enum InternetMode {
 #[serde(rename_all = "camelCase", default)]
 pub struct DnsPolicy {
     pub mode: FilterMode,
-    /// `cloudflare-family`, `cleanbrowsing-family`, `adguard-family` or `system`.
+    /// `cloudflare-family` (default), `cleanbrowsing-family`, `adguard-family`, `system` (the resolvers in
+    /// `/etc/resolv.conf`, no category filtering) or an address (`192.168.1.2`, `[::1]:5353`), e.g. a Pi-hole.
     pub upstream: String,
     /// Ids of public blocklists from the server's catalog.
     pub blocklists: Vec<String>,
@@ -298,19 +320,53 @@ pub struct DnsPolicy {
     pub bundles: Vec<String>,
     pub allow: Vec<String>,
     pub block: Vec<String>,
+    /// Google, YouTube (moderate), Bing and DuckDuckGo in their safe variants.
     pub safe_search: bool,
+}
+
+/// Where the DNS proxy sends the queries it lets through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Upstream {
+    /// The system's resolvers from `/etc/resolv.conf`.
+    System,
+    Servers(Vec<SocketAddr>),
+}
+
+impl DnsPolicy {
+    pub fn upstream(&self) -> Result<Upstream, String> {
+        let ips: &[&str] = match self.upstream.as_str() {
+            "system" => return Ok(Upstream::System),
+            // checked on 2026-12-24 (each blocks adult content); IPv4 only: IPv6 could not be checked
+            "cloudflare-family" => &["1.1.1.3", "1.0.0.3"],
+            "cleanbrowsing-family" => &["185.228.168.168", "185.228.169.168"],
+            "adguard-family" => &["94.140.14.15", "94.140.15.16"],
+            other => {
+                return other
+                    .parse::<SocketAddr>()
+                    .or_else(|_| other.parse::<IpAddr>().map(|ip| SocketAddr::new(ip, 53)))
+                    .map(|addr| Upstream::Servers(vec![addr]))
+                    .map_err(|_| format!("unknown DNS upstream {other:?}"));
+            }
+        };
+        Ok(Upstream::Servers(
+            ips.iter()
+                .filter_map(|ip| ip.parse::<IpAddr>().ok())
+                .map(|ip| SocketAddr::new(ip, 53))
+                .collect(),
+        ))
+    }
 }
 
 impl Default for DnsPolicy {
     fn default() -> Self {
         Self {
             mode: FilterMode::Blocklist,
-            upstream: "system".into(),
+            upstream: "cloudflare-family".into(),
             blocklists: Vec::new(),
             bundles: Vec::new(),
             allow: Vec::new(),
             block: Vec::new(),
-            safe_search: false,
+            safe_search: true,
         }
     }
 }
@@ -386,6 +442,9 @@ impl Policy {
                     ));
                 }
             }
+            if let Err(e) = child.dns.upstream() {
+                problems.push(format!("child {}: {e}", child.child_id));
+            }
             for w in child.windows.iter().chain(&child.internet.windows) {
                 if w.from >= w.to {
                     problems.push(format!(
@@ -400,6 +459,18 @@ impl Policy {
         } else {
             Err(PolicyError(problems))
         }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    pub fn child(&self, child_id: &str) -> Option<&ChildPolicy> {
+        self.children.iter().find(|c| c.child_id == child_id)
+    }
+
+    pub fn child_mut(&mut self, child_id: &str) -> Option<&mut ChildPolicy> {
+        self.children.iter_mut().find(|c| c.child_id == child_id)
     }
 
     pub fn child_of_uid(&self, uid: u32) -> Option<&ChildPolicy> {
@@ -457,6 +528,53 @@ mod tests {
         let policy = Policy::from_json(EXAMPLE).expect("example policy");
         let json = serde_json::to_string(&policy).expect("serializes");
         assert_eq!(Policy::from_json(&json).expect("parses again"), policy);
+    }
+
+    #[test]
+    fn dns_protection_is_on_by_default() {
+        let json = r#"{"version":1,"timezone":"UTC","children":[{"childId":"a","uids":[1001]}]}"#;
+        let policy = Policy::from_json(json).expect("valid");
+        let dns = &policy.children[0].dns;
+        assert!(dns.safe_search);
+        assert_eq!(dns.mode, FilterMode::Blocklist);
+        assert!(
+            matches!(dns.upstream(), Ok(Upstream::Servers(s)) if s[0].to_string() == "1.1.1.3:53")
+        );
+    }
+
+    #[test]
+    fn dns_upstreams() {
+        let with = |upstream: &str| DnsPolicy {
+            upstream: upstream.into(),
+            ..DnsPolicy::default()
+        };
+        assert_eq!(with("system").upstream(), Ok(Upstream::System));
+        assert_eq!(
+            with("192.168.1.2").upstream(),
+            Ok(Upstream::Servers(vec![
+                "192.168.1.2:53".parse().expect("addr")
+            ]))
+        );
+        assert_eq!(
+            with("[::1]:5353").upstream(),
+            Ok(Upstream::Servers(vec!["[::1]:5353".parse().expect("addr")]))
+        );
+        assert!(with("opendns").upstream().is_err());
+        let json = r#"{"version":1,"timezone":"UTC","children":[{"childId":"a","uids":[1001],"dns":{"upstream":"x"}}]}"#;
+        assert!(Policy::from_json(json).is_err());
+    }
+
+    #[test]
+    fn internet_schedule() {
+        let mut internet = InternetPolicy::default();
+        assert!(internet.allowed_at(Weekday::Mon, t("03:00")));
+        internet.mode = InternetMode::Off;
+        assert!(!internet.allowed_at(Weekday::Mon, t("12:00")));
+        let policy = Policy::from_json(EXAMPLE).expect("example policy");
+        let internet = &policy.children[0].internet;
+        assert!(internet.allowed_at(Weekday::Mon, t("07:00")));
+        assert!(!internet.allowed_at(Weekday::Mon, t("20:30")));
+        assert!(!internet.allowed_at(Weekday::Sun, t("06:59")));
     }
 
     #[test]

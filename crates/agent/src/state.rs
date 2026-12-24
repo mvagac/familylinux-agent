@@ -18,6 +18,8 @@ pub struct AgentState {
     pub config: AgentConfig,
     started: Instant,
     policy: RwLock<Option<Policy>>,
+    /// Bumped whenever the policy changes (the network controller and the DNS proxy follow it).
+    pub policy_changes: watch::Sender<u64>,
     /// Current login sessions, published by the session tracker.
     pub sessions: watch::Sender<SessionMap>,
     /// Last keyboard/mouse activity, updated by the input tracker.
@@ -32,6 +34,7 @@ impl AgentState {
             config,
             started: Instant::now(),
             policy: RwLock::new(policy),
+            policy_changes: watch::Sender::new(0),
             sessions: watch::Sender::new(SessionMap::new()),
             input: InputActivity::new(),
             apps: watch::Sender::new(AppMap::new()),
@@ -43,6 +46,35 @@ impl AgentState {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Standalone mode: changes the local policy, saves it to the policy file and tells the other parts.
+    /// The change is kept only if it validates and is saved.
+    pub fn edit_policy(
+        &self,
+        edit: impl FnOnce(&mut Policy) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.config.server_url.is_some() {
+            return Err(
+                "this computer is managed by the server: change the policy on the website".into(),
+            );
+        }
+        let path = self
+            .config
+            .policy_file
+            .as_ref()
+            .ok_or("no policy file in the configuration")?;
+        let mut guard = self.policy.write().unwrap_or_else(|e| e.into_inner());
+        let mut policy = guard.clone().ok_or("no policy loaded")?;
+        edit(&mut policy)?;
+        policy.version += 1;
+        policy.validate().map_err(|e| e.to_string())?;
+        save_atomically(path, &policy.to_json())
+            .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        *guard = Some(policy);
+        drop(guard);
+        self.policy_changes.send_modify(|n| *n += 1);
+        Ok(())
     }
 
     /// The status for a caller: root sees every child, anyone else only the child with their uid.
@@ -64,6 +96,10 @@ impl AgentState {
                             .any(|s| c.uids.contains(&s.uid) && s.is_interactive()),
                         // computed by the accountant (phase 1)
                         remaining_seconds: None,
+                        internet: {
+                            let (day, time) = familylinux_common::policy::local_now();
+                            c.internet.allowed_at(day, time)
+                        },
                     })
                     .collect()
             })
@@ -140,6 +176,14 @@ pub fn load_local_policy(config: &AgentConfig) -> anyhow::Result<Option<Policy>>
     Ok(Some(policy))
 }
 
+/// Writes next to the file, then renames, so a crash never leaves half a policy.
+fn save_atomically(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".new");
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(&temporary, path)
+}
+
 /// Tells every part of the agent to stop.
 #[derive(Clone)]
 pub struct Shutdown(watch::Receiver<bool>);
@@ -164,6 +208,47 @@ mod tests {
         let policy =
             Policy::from_json(include_str!("../../../examples/policy.json")).expect("example");
         AgentState::new(AgentConfig::default(), Some(policy))
+    }
+
+    #[test]
+    fn edits_are_saved_to_the_policy_file() {
+        use familylinux_common::policy::InternetMode;
+        let dir = std::env::temp_dir().join(format!("familylinux-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("policy.json");
+        std::fs::write(&path, include_str!("../../../examples/policy.json")).expect("write");
+        let config = AgentConfig {
+            policy_file: Some(path.clone()),
+            ..AgentConfig::default()
+        };
+        let policy = load_local_policy(&config).expect("loads");
+        let state = AgentState::new(config, policy);
+        let changes = state.policy_changes.subscribe();
+
+        state
+            .edit_policy(|p| {
+                p.child_mut("c1").ok_or("no c1")?.internet.mode = InternetMode::Off;
+                Ok(())
+            })
+            .expect("edited");
+        let saved = load_local_policy(&state.config)
+            .expect("loads")
+            .expect("policy");
+        assert_eq!(saved.version, 43);
+        assert_eq!(saved.children[0].internet.mode, InternetMode::Off);
+        assert!(changes.has_changed().expect("open"));
+
+        // an invalid edit changes nothing
+        assert!(
+            state
+                .edit_policy(|p| {
+                    p.children[0].uids = vec![0];
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(state.policy().expect("policy").version, 43);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

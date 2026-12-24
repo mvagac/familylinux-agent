@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::policy::InternetMode;
+
 /// The longest line either side accepts.
 pub const MAX_LINE: usize = 64 * 1024;
 
@@ -18,6 +20,12 @@ pub enum IpcRequest {
     Redeem { code: String },
     /// Register this computer with the server (root only).
     Enroll { code: String, server: String },
+    /// Standalone mode: turn a child's internet on, off or back to the schedule (root only). Saved in the
+    /// policy file.
+    SetInternet {
+        child_id: String,
+        mode: InternetMode,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +99,13 @@ pub struct ChildStatus {
     pub logged_in: bool,
     /// `None`: no limit today (or not computed yet).
     pub remaining_seconds: Option<u64>,
+    /// Whether the child may use the internet now.
+    #[serde(default = "yes")]
+    pub internet: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// One message as a line, with the newline.
@@ -132,6 +147,7 @@ mod tests {
                 uids: vec![1001],
                 logged_in: true,
                 remaining_seconds: Some(3600),
+                internet: true,
             }],
             sessions: vec![],
             apps: vec![],
