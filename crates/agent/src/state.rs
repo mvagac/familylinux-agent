@@ -6,14 +6,18 @@ use std::time::Instant;
 use anyhow::Context;
 use familylinux_common::VERSION;
 use familylinux_common::config::AgentConfig;
-use familylinux_common::ipc::{ChildStatus, StatusReport};
+use familylinux_common::ipc::{ChildStatus, SessionStatus, StatusReport};
 use familylinux_common::policy::Policy;
 use tokio::sync::watch;
+
+use crate::sessions::{SessionMap, SessionSnapshot};
 
 pub struct AgentState {
     pub config: AgentConfig,
     started: Instant,
     policy: RwLock<Option<Policy>>,
+    /// Current login sessions, published by the session tracker.
+    pub sessions: watch::Sender<SessionMap>,
 }
 
 impl AgentState {
@@ -22,6 +26,7 @@ impl AgentState {
             config,
             started: Instant::now(),
             policy: RwLock::new(policy),
+            sessions: watch::Sender::new(SessionMap::new()),
         }
     }
 
@@ -35,19 +40,21 @@ impl AgentState {
     /// The status for a caller: root sees every child, anyone else only the child with their uid.
     pub fn status_report(&self, caller_uid: Option<u32>) -> StatusReport {
         let policy = self.policy();
+        let sessions = self.sessions.borrow().clone();
+        let visible = |uid: u32| caller_uid == Some(0) || caller_uid == Some(uid);
         let children = policy
             .as_ref()
             .map(|p| {
                 p.children
                     .iter()
-                    .filter(|c| {
-                        caller_uid == Some(0) || caller_uid.is_some_and(|uid| c.uids.contains(&uid))
-                    })
+                    .filter(|c| c.uids.iter().any(|uid| visible(*uid)))
                     .map(|c| ChildStatus {
                         child_id: c.child_id.clone(),
                         uids: c.uids.clone(),
-                        // filled in by the session tracker and the accountant (phase 1)
-                        logged_in: false,
+                        logged_in: sessions
+                            .values()
+                            .any(|s| c.uids.contains(&s.uid) && s.is_interactive()),
+                        // computed by the accountant (phase 1)
                         remaining_seconds: None,
                     })
                     .collect()
@@ -60,7 +67,29 @@ impl AgentState {
             policy_version: policy.map(|p| p.version),
             uptime_seconds: self.started.elapsed().as_secs(),
             children,
+            sessions: sessions
+                .values()
+                .filter(|s| visible(s.uid))
+                .map(session_status)
+                .collect(),
         }
+    }
+}
+
+fn session_status(s: &SessionSnapshot) -> SessionStatus {
+    SessionStatus {
+        id: s.id.clone(),
+        uid: s.uid,
+        user: s.user.clone(),
+        kind: format!("{:?}", s.kind).to_lowercase(),
+        class: s.class.clone(),
+        seat: s.seat.clone(),
+        tty: s.tty.clone(),
+        remote: s.remote,
+        active: s.active,
+        locked: s.locked,
+        idle: s.idle,
+        in_use: s.in_use(),
     }
 }
 

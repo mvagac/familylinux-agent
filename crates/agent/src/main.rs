@@ -6,6 +6,7 @@ mod dns;
 mod enforcer;
 mod input;
 mod ipc;
+mod logind;
 mod network;
 mod notifier;
 mod processes;

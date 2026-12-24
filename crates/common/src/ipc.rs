@@ -36,6 +36,27 @@ pub struct StatusReport {
     pub policy_version: Option<u64>,
     pub uptime_seconds: u64,
     pub children: Vec<ChildStatus>,
+    /// Login sessions (root sees all, anyone else only their own).
+    #[serde(default)]
+    pub sessions: Vec<SessionStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionStatus {
+    pub id: String,
+    pub uid: u32,
+    pub user: String,
+    /// `x11`, `wayland`, `tty` or `other`.
+    pub kind: String,
+    pub class: String,
+    pub seat: Option<String>,
+    pub tty: Option<String>,
+    pub remote: bool,
+    pub active: bool,
+    pub locked: bool,
+    pub idle: bool,
+    /// Counts as screen time (interactive, in the foreground, not locked).
+    pub in_use: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,6 +108,7 @@ mod tests {
                 logged_in: true,
                 remaining_seconds: Some(3600),
             }],
+            sessions: vec![],
         });
         let line = encode(&resp);
         assert!(line.starts_with("{\"response\":\"status\""));

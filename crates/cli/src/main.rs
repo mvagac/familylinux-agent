@@ -120,6 +120,32 @@ fn print_status(report: &StatusReport) {
         };
         println!("  {}: {remaining} ({login})", child.child_id);
     }
+    if !report.sessions.is_empty() {
+        println!("Sessions:");
+        println!(
+            "  {:<6} {:>6} {:<12} {:<8} {:<16} {:<6} {:<6} {:<6} {:<6} {:<6}",
+            "ID", "UID", "USER", "TYPE", "CLASS", "SEAT", "ACTIVE", "LOCKED", "IDLE", "IN USE"
+        );
+        for s in &report.sessions {
+            println!(
+                "  {:<6} {:>6} {:<12} {:<8} {:<16} {:<6} {:<6} {:<6} {:<6} {:<6}",
+                s.id,
+                s.uid,
+                s.user,
+                s.kind,
+                s.class,
+                s.seat.as_deref().or(s.tty.as_deref()).unwrap_or("-"),
+                yes_no(s.active),
+                yes_no(s.locked),
+                yes_no(s.idle),
+                yes_no(s.in_use)
+            );
+        }
+    }
+}
+
+fn yes_no(b: bool) -> &'static str {
+    if b { "yes" } else { "no" }
 }
 
 fn format_duration(seconds: u64) -> String {

@@ -18,9 +18,9 @@ Agent modules (`crates/agent/src`):
 
 | Module | Part | Status |
 |---|---|---|
-| `ipc` | local Unix socket for the CLI and PAM helper | ✅ works (status; redeem/enroll answer "not yet") |
+| `ipc` | local Unix socket for the CLI and PAM helper | ✅ works (status with children and sessions; redeem/enroll answer "not yet") |
 | `state` | shared state, shutdown signal | ✅ |
-| `sessions` | logind over D-Bus | phase 0 spike |
+| `sessions`, `logind` | logind over D-Bus: sessions, active/locked/idle, lock/terminate | ✅ spike done (`docs/spikes/logind.md`) |
 | `processes` | proc connector exec/exit, app matching | phase 0 spike |
 | `input` | last keyboard/mouse activity (evdev) | phase 0 spike |
 | `notifier` | notifications on the child's session bus | phase 0 spike |
