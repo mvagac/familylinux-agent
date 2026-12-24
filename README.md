@@ -81,12 +81,22 @@ cargo deb -p familylinux-agent --no-build
 # → target/debian/familylinux-agent_<version>-1_amd64.deb
 ```
 
-The package installs `/usr/sbin/familylinux-agent`, `/usr/bin/familylinux`,
-`/etc/familylinux/agent.toml` (a conffile), and the systemd unit `familylinux-agent.service`
-(not enabled automatically yet: there are no maintainer scripts so far).
+The package installs `/usr/sbin/familylinux-agent`, `/usr/bin/familylinux`, `/etc/familylinux/agent.toml`
+(a conffile), the systemd unit and the PAM profile. The maintainer scripts (`packaging/debian/`):
 
-The binaries link against glibc ≥ 2.34 (Debian 12+, Ubuntu 22.04+). A fully static musl
-build (`x86_64-unknown-linux-musl`) is an option if older distributions are needed.
+- **install / upgrade:** create the group `familylinux-child`, turn the PAM check on (`pam-auth-update --package`;
+  it refuses only members of that group), enable and start the agent (restart after an upgrade), print the
+  setup steps (`sudo familylinux init`, …)
+- **remove:** the PAM check off first (while `/usr/bin/familylinux` still exists), then the agent stops;
+  the policy and the database stay
+- **purge:** the policy, the database (`/var/lib/familylinux`) and the group are deleted
+
+On another computer: `sudo apt install ./familylinux-agent_0.1.0-1_amd64.deb` (apt installs the dependencies).
+Tested in a Debian 13 container (install, PAM lines, fail-closed check, remove, purge).
+
+The package needs glibc ≥ 2.39 when built on Debian 13: Debian 13, Ubuntu 24.04+, Linux Mint 22+. For older
+systems build on the oldest one you support (glibc is backwards compatible), or a static musl build
+(`x86_64-unknown-linux-musl`) later.
 
 ## Rules
 

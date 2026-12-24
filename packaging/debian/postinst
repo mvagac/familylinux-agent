@@ -1,0 +1,27 @@
+#!/bin/sh
+# FamilyLinux agent: after installing or upgrading.
+set -e
+
+if [ "$1" = configure ]; then
+    # children's accounts are put into this group by the agent; the PAM check runs only for its members (ADR-016)
+    getent group familylinux-child >/dev/null || groupadd --system familylinux-child
+    mkdir -p /etc/familylinux
+    # the PAM check (account stage); it refuses only members of familylinux-child
+    if command -v pam-auth-update >/dev/null; then
+        pam-auth-update --package
+    fi
+fi
+
+#DEBHELPER#
+
+if [ "$1" = configure ] && [ -z "$2" ]; then
+    cat <<'TEXT'
+
+FamilyLinux is installed and the agent is running. Set it up:
+  sudo familylinux init
+  sudo familylinux child add <name> --user <login>
+  sudo familylinux time <name> 2h
+Then: familylinux status, sudo familylinux report. Help: familylinux --help
+TEXT
+fi
+exit 0

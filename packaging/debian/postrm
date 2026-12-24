@@ -1,0 +1,15 @@
+#!/bin/sh
+# FamilyLinux agent: after removing. Purging deletes the policy, the database and the child group.
+set -e
+
+#DEBHELPER#
+
+if [ "$1" = purge ]; then
+    rm -f /etc/familylinux/policy.json /etc/familylinux/policy.json.new
+    rmdir /etc/familylinux 2>/dev/null || true
+    rm -rf /var/lib/familylinux
+    if getent group familylinux-child >/dev/null; then
+        groupdel familylinux-child || true
+    fi
+fi
+exit 0

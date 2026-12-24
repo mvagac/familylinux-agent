@@ -34,17 +34,25 @@ name = "familylinux-agent"
 maintainer = "FamilyLinux <dev@familylinux.org>"
 section = "admin"
 priority = "optional"
-depends = "$auto, systemd, nftables"
+depends = "$auto, systemd, nftables, libpam-runtime, passwd"
 extended-description = """\
 Tracks screen time, apps and websites of child accounts and enforces the limits set by \
-parents at familylinux.org. Runs as root under systemd."""
+parents, from the command line (familylinux) or later from familylinux.org. Runs as root under systemd."""
 conf-files = ["/etc/familylinux/agent.toml"]
+# postinst: child group, PAM profile, setup hint; prerm: PAM profile off; postrm purge: policy, database, group
+maintainer-scripts = "../../packaging/debian"
 assets = [
     ["target/release/familylinux-agent", "usr/sbin/", "755"],
     ["target/release/familylinux", "usr/bin/", "755"],
     ["../../packaging/agent.toml", "etc/familylinux/agent.toml", "644"],
-    ["../../packaging/familylinux-agent.service", "usr/lib/systemd/system/", "644"],
     ["../../examples/policy.json", "usr/share/doc/familylinux-agent/examples/", "644"],
-    # inactive until `pam-auth-update --enable familylinux` (no maintainer scripts yet)
+    # the PAM check, turned on by postinst (pam-auth-update) and off by prerm
     ["../../packaging/pam-config", "usr/share/pam-configs/familylinux", "644"],
 ]
+
+# the unit packaging/familylinux-agent.service: enabled and started on install, restarted after an upgrade
+[package.metadata.deb.systemd-units]
+unit-scripts = "../../packaging"
+enable = true
+start = true
+restart-after-upgrade = true
