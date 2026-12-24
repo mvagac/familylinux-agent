@@ -409,7 +409,8 @@ impl Executor {
             }
             Action::Terminate { uid } if dry => info!(child_id, uid, "dry run: log out"),
             Action::Terminate { uid } => {
-                info!(child_id, uid, "logging out");
+                // the event says it once; repeats while out of time only in the debug log
+                debug!(child_id, uid, "logging out");
                 if let Err(e) = self
                     .manager(|m| async move { m.terminate_user(uid).await })
                     .await

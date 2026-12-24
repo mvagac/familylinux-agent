@@ -3,6 +3,8 @@
 //! - Signals `SessionNew`/`SessionRemoved` add and remove sessions; one task per session follows its
 //!   properties (`Active`, `LockedHint`, `IdleHint`, `State`, `Class`, `Type`, `TTY`).
 //! - Every minute the list is compared with `ListSessions`, in case a signal was missed.
+//! - logind does not signal changes of `State`, so each session is also read again every 2 s; only real changes
+//!   are published. Without this a session that is `closing` after a logout looked logged in.
 //! - If the D-Bus connection is lost, it reconnects. The last known sessions stay published meanwhile
 //!   (enforcement keeps working with them).
 //!
@@ -27,6 +29,8 @@ use crate::state::{AgentState, Shutdown};
 
 const RESYNC_INTERVAL: Duration = Duration::from_secs(60);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
+/// How often each session's properties are read again, for those without change signals (`State`).
+const REREAD_INTERVAL: Duration = Duration::from_secs(2);
 
 /// What logind says about one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,8 +347,10 @@ async fn follow(
         {
             return Ok(()); // the tracker is gone
         }
-        if changes.next().await.is_none() {
-            return Ok(());
+        // logind sends no change signal for `State` (a session turning `closing`): read again now and then
+        tokio::select! {
+            change = changes.next() => if change.is_none() { return Ok(()) },
+            _ = tokio::time::sleep(REREAD_INTERVAL) => {}
         }
     }
 }
