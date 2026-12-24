@@ -33,6 +33,8 @@ pub enum Message<'a> {
     AppTimeUp(&'a str),
     /// Warning: this many minutes left today for the app (or its category).
     AppMinutesLeft(&'a str, u64),
+    /// The title of a message a parent sends (`familylinux message`).
+    FromParent,
 }
 
 /// The language to use for a locale like `sk`, `sk_SK.UTF-8` or `de-AT`.
@@ -143,6 +145,12 @@ impl Message<'_> {
             (AppMinutesLeft(a, n), "es") => format!("{a}: tiempo restante hoy: {n} min"),
             (AppMinutesLeft(a, n), "fr") => format!("{a} : encore {n} min aujourd'hui"),
             (AppMinutesLeft(a, n), _) => format!("{a}: {n} min left today"),
+
+            (FromParent, "sk") => "Správa od rodiča".into(),
+            (FromParent, "de") => "Nachricht von deinen Eltern".into(),
+            (FromParent, "es") => "Mensaje de tus padres".into(),
+            (FromParent, "fr") => "Message de tes parents".into(),
+            (FromParent, _) => "Message from your parent".into(),
         }
     }
 }
@@ -167,6 +175,7 @@ mod tests {
             AppBlocked("Roblox"),
             AppTimeUp("Minecraft"),
             AppMinutesLeft("Minecraft", 5),
+            FromParent,
         ]
     }
 

@@ -1,5 +1,6 @@
 //! State shared by the parts of the agent.
 
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, RwLock};
@@ -17,6 +18,7 @@ use tokio::sync::{mpsc, watch};
 use crate::accounting::Balances;
 use crate::enforcer::Command;
 use crate::input::InputActivity;
+use crate::learn::Learning;
 use crate::processes::AppMap;
 use crate::sessions::{SessionMap, SessionSnapshot};
 use crate::store::{DnsHit, Store};
@@ -42,6 +44,8 @@ pub struct AgentState {
     pub grants_changed: AtomicBool,
     pub store: Store,
     dns_log: mpsc::Sender<DnsHit>,
+    /// Learning mode of the whitelist, per child.
+    pub learning: Mutex<HashMap<String, Learning>>,
     dns_log_rx: Mutex<Option<mpsc::Receiver<DnsHit>>>,
     /// Lock, logout and lock tests asked for over the socket.
     pub commands: mpsc::Sender<Command>,
@@ -73,6 +77,7 @@ impl AgentState {
             grants_changed: AtomicBool::new(false),
             store,
             dns_log,
+            learning: Mutex::new(HashMap::new()),
             dns_log_rx: Mutex::new(Some(dns_log_rx)),
             commands,
             commands_rx: Mutex::new(Some(commands_rx)),
@@ -80,6 +85,14 @@ impl AgentState {
     }
 
     /// Records a DNS query for the report; drops it if the store is behind.
+    /// Records a name the child's whitelist blocks while learning is on; `false`: not learning (keep it blocked).
+    pub fn learn(&self, child_id: &str, name: &str) -> bool {
+        let mut learning = self.learning.lock().unwrap_or_else(|e| e.into_inner());
+        learning
+            .get_mut(child_id)
+            .is_some_and(|l| l.record(name, std::time::Instant::now()))
+    }
+
     pub fn log_dns(&self, hit: DnsHit) {
         let _ = self.dns_log.try_send(hit);
     }

@@ -3,12 +3,13 @@
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use familylinux_common::clock;
-use familylinux_common::ipc::{self, IpcRequest, IpcResponse, MAX_REQUEST};
+use familylinux_common::ipc::{self, IpcRequest, IpcResponse, LearnAction, MAX_REQUEST};
 use familylinux_common::login::{self, Verdict};
+use familylinux_common::policy::FilterMode;
 use familylinux_common::{accounts, duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -16,6 +17,7 @@ use tokio::sync::oneshot;
 use tracing::{debug, info, warn};
 
 use crate::enforcer::{Command, CommandKind};
+use crate::learn::{self, Learning};
 use crate::procfs;
 use crate::state::{AgentState, Shutdown};
 use crate::store;
@@ -154,7 +156,131 @@ async fn respond(state: &AgentState, caller_uid: Option<u32>, request: IpcReques
             enforce(state, child_id, CommandKind::Act(action)).await
         }
         IpcRequest::TestLock { child_id } => enforce(state, child_id, CommandKind::TestLock).await,
+        IpcRequest::Message { child_id, text } => {
+            let text: String = text
+                .chars()
+                .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+                .collect();
+            let text = text.trim();
+            if text.is_empty() {
+                return error("the message is empty");
+            }
+            if text.chars().count() > MAX_MESSAGE {
+                return error(format!("a message has at most {MAX_MESSAGE} characters"));
+            }
+            enforce(state, child_id, CommandKind::Message(text.to_owned())).await
+        }
+        IpcRequest::Learn { child_id, action } => learn(state, &child_id, action),
     }
+}
+
+/// Characters in a parent's message (a notification, not a letter).
+const MAX_MESSAGE: usize = 500;
+
+fn learn(state: &AgentState, child_id: &str, action: LearnAction) -> IpcResponse {
+    let Some(policy) = state.policy() else {
+        return error("there is no policy");
+    };
+    let Some(child) = policy.child(child_id) else {
+        return error(format!("no child {child_id:?} in the policy"));
+    };
+    let now = Instant::now();
+    let mut all = state.learning.lock().unwrap_or_else(|e| e.into_inner());
+    let message = match action {
+        LearnAction::Start { seconds } => {
+            if child.dns.mode != FilterMode::Whitelist {
+                return error(format!(
+                    "{child_id} is not in whitelist mode: every site is open except the blocked ones, \
+                     so there is nothing to learn (familylinux dns {child_id} mode whitelist)"
+                ));
+            }
+            let length = Duration::from_secs(seconds.max(60)).min(learn::MAX_LENGTH);
+            all.insert(child_id.to_owned(), Learning::new(now, length));
+            state.store.log_event(child_id, "learning", "started");
+            info!(child = %child_id, seconds = length.as_secs(), "learning started");
+            format!(
+                "Learning for {child_id} until {}: open the sites now (as {child_id}); the whitelist lets \
+                 everything through meanwhile and notes it.\nThen: sudo familylinux dns {child_id} learn stop",
+                (clock::now() + chrono::Duration::from_std(length).unwrap_or_default())
+                    .format("%H:%M")
+            )
+        }
+        LearnAction::Status => match all.get(child_id) {
+            None => format!("{child_id}: not learning"),
+            Some(l) => {
+                let left = l.until.saturating_duration_since(now).as_secs();
+                let head = if left > 0 {
+                    format!("{child_id}: learning, {} left", duration::format(left))
+                } else {
+                    format!(
+                        "{child_id}: learning has ended; `learn stop` adds the names, `learn cancel` drops them"
+                    )
+                };
+                format!("{head}\n{}", list_names(&l.names))
+            }
+        },
+        LearnAction::Cancel => match all.remove(child_id) {
+            Some(l) => {
+                state.store.log_event(child_id, "learning", "cancelled");
+                format!(
+                    "{child_id}: learning cancelled, {} names dropped",
+                    l.names.len()
+                )
+            }
+            None => format!("{child_id}: not learning"),
+        },
+        LearnAction::Stop => {
+            let Some(learned) = all.remove(child_id) else {
+                return error(format!(
+                    "{child_id} is not learning: start with `learn start`"
+                ));
+            };
+            drop(all);
+            if learned.names.is_empty() {
+                return IpcResponse::Ok {
+                    message: format!(
+                        "{child_id}: nothing was blocked meanwhile, the whitelist stays"
+                    ),
+                };
+            }
+            let mut changed = policy.clone();
+            if let Some(c) = changed.child_mut(child_id) {
+                for name in learned.names.keys() {
+                    if !c.dns.allow.contains(name) {
+                        c.dns.allow.push(name.clone());
+                    }
+                }
+            }
+            if let Err(e) = state.set_policy(changed, Some(policy.version)) {
+                return error(format!("cannot add the names: {e}"));
+            }
+            let detail = format!("{} names added", learned.names.len());
+            state.store.log_event(child_id, "learning", &detail);
+            info!(child = %child_id, names = learned.names.len(), "learning stopped, names added");
+            format!(
+                "Added to the whitelist of {child_id}:\n{}\nRemove any you do not want with \
+                 `sudo familylinux dns {child_id} unblock <name>`.",
+                list_names(&learned.names)
+            )
+        }
+    };
+    IpcResponse::Ok { message }
+}
+
+fn list_names(names: &std::collections::BTreeMap<String, u64>) -> String {
+    if names.is_empty() {
+        return "  (nothing yet)".into();
+    }
+    names
+        .iter()
+        .map(|(name, count)| {
+            format!(
+                "  {name:<50} {count} {}",
+                if *count == 1 { "query" } else { "queries" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn kind(request: &IpcRequest) -> &'static str {
@@ -167,6 +293,8 @@ fn kind(request: &IpcRequest) -> &'static str {
         IpcRequest::Grant { .. } => "grant",
         IpcRequest::Act { .. } => "act",
         IpcRequest::TestLock { .. } => "test_lock",
+        IpcRequest::Message { .. } => "message",
+        IpcRequest::Learn { .. } => "learn",
         IpcRequest::Report { .. } => "report",
         IpcRequest::LoginCheck { .. } => "login_check",
     }

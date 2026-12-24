@@ -47,6 +47,8 @@ pub struct Command {
 pub enum CommandKind {
     Act(ChildAction),
     TestLock,
+    /// A parent's message, shown as a notification.
+    Message(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -627,6 +629,26 @@ impl Executor {
                 Ok(format!("{child_id}: logged out"))
             }
             CommandKind::TestLock => self.test_lock(child_id, &mine).await,
+            CommandKind::Message(text) => {
+                let uids = graphical_uids(&mine);
+                if uids.is_empty() {
+                    return Err(format!(
+                        "{child_id} has no desktop session: messages show only on a desktop"
+                    ));
+                }
+                let title = Message::FromParent.text(&policy.locale);
+                for uid in &uids {
+                    let notice = Notice {
+                        // stays until the child closes it
+                        timeout_ms: Some(0),
+                        ..notice(&title, &text, Urgency::Normal)
+                    };
+                    self.execute(child_id, Action::Notify { uid: *uid, notice })
+                        .await;
+                }
+                self.execute(child_id, event("message", &text)).await;
+                Ok(format!("{child_id}: message shown"))
+            }
         }
     }
 

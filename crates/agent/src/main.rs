@@ -9,6 +9,7 @@ mod enforcer;
 mod groups;
 mod input;
 mod ipc;
+mod learn;
 mod logind;
 mod network;
 mod notifier;

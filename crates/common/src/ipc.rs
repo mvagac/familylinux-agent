@@ -41,6 +41,13 @@ pub enum IpcRequest {
     },
     /// Lock the child's active session and report whether the lock took effect (root only).
     TestLock { child_id: String },
+    /// Show a message from a parent as a notification in the child's graphical sessions (root only).
+    Message { child_id: String, text: String },
+    /// Learning mode of the child's whitelist (root only).
+    Learn {
+        child_id: String,
+        action: LearnAction,
+    },
     /// Daily summaries for days `from`..=`to` (`YYYY-MM-DD`). Root sees every child; a child only themselves
     /// (`child_id` `None`: every visible child).
     Report {
@@ -50,6 +57,19 @@ pub enum IpcRequest {
     },
     /// From the PAM helper: may this user log in now through this PAM service (root only)?
     LoginCheck { user: String, service: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "learn", rename_all = "lowercase")]
+pub enum LearnAction {
+    /// Let through and record what the whitelist blocks, for this long (at most an hour).
+    Start { seconds: u64 },
+    /// What was recorded so far.
+    Status,
+    /// End it and add the recorded names to the whitelist.
+    Stop,
+    /// End it without adding anything.
+    Cancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

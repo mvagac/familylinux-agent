@@ -13,7 +13,9 @@ use chrono::{Local, NaiveDate, Weekday};
 use clap::{Parser, Subcommand};
 use familylinux_common::clock;
 use familylinux_common::config::AgentConfig;
-use familylinux_common::ipc::{self, ChildAction, IpcRequest, IpcResponse, StatusReport};
+use familylinux_common::ipc::{
+    self, ChildAction, IpcRequest, IpcResponse, LearnAction, StatusReport,
+};
 use familylinux_common::login::{self, Verdict};
 use familylinux_common::messages::{LOCALES, Message};
 use familylinux_common::policy::{
@@ -156,6 +158,12 @@ enum Command {
         #[command(subcommand)]
         action: DnsCommand,
     },
+    /// Show a message to the child as a notification: `message anna "Dinner is ready!"` (needs sudo).
+    Message {
+        child: String,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
     /// Use a code from a parent to get more time without internet.
     Redeem { code: String },
     /// Connect this computer to the website (needs sudo). The code is shown on the website.
@@ -273,6 +281,27 @@ enum DnsCommand {
     Safesearch { state: OnOff },
     /// The child's web filtering.
     Show,
+    /// Whitelist learning: `learn start [--for 10m]`, open the sites as the child, then `learn stop` adds the
+    /// sites they needed (or `learn cancel`; `learn status` shows them so far).
+    Learn {
+        #[command(subcommand)]
+        action: LearnCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LearnCommand {
+    /// Let through and note everything the whitelist blocks, for a while (10 min by default, at most 1 h).
+    Start {
+        #[arg(long = "for", default_value = "10m")]
+        length: String,
+    },
+    /// The names noted so far.
+    Status,
+    /// End learning and add the noted names to the whitelist.
+    Stop,
+    /// End learning without adding anything.
+    Cancel,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -404,6 +433,39 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 out!("{line}");
             }
         }
+        Command::Dns {
+            child,
+            action: DnsCommand::Learn { action },
+        } => {
+            let action = match action {
+                LearnCommand::Start { length } => {
+                    let seconds = duration::parse(&length).map_err(anyhow::Error::msg)?;
+                    if !(60..=3600).contains(&seconds) {
+                        bail!("learning lasts between 1 min and 1 h");
+                    }
+                    LearnAction::Start {
+                        seconds: seconds as u64,
+                    }
+                }
+                LearnCommand::Status => LearnAction::Status,
+                LearnCommand::Stop => LearnAction::Stop,
+                LearnCommand::Cancel => LearnAction::Cancel,
+            };
+            ok(ask(
+                socket,
+                &IpcRequest::Learn {
+                    child_id: child,
+                    action,
+                },
+            )?)?
+        }
+        Command::Message { child, text } => ok(ask(
+            socket,
+            &IpcRequest::Message {
+                child_id: child,
+                text: text.join(" "),
+            },
+        )?)?,
         Command::Dns { child, action } => {
             edit(socket, |p| dns(child_mut(p, &child)?, &child, action))?
         }
@@ -660,7 +722,7 @@ fn dns(child: &mut ChildPolicy, id: &str, action: DnsCommand) -> anyhow::Result<
                 if dns.safe_search { "on" } else { "off" }
             )
         }
-        DnsCommand::Show => unreachable!("handled without editing"),
+        DnsCommand::Show | DnsCommand::Learn { .. } => unreachable!("handled without editing"),
     })
 }
 
@@ -1710,5 +1772,9 @@ mod tests {
         assert!(parse(&["dns", "anna", "block"]).is_err());
         assert!(parse(&["dns", "anna", "mode", "whitelist"]).is_ok());
         assert!(parse(&["dns", "anna", "safesearch", "off"]).is_ok());
+        assert!(parse(&["dns", "anna", "learn", "start", "--for", "20m"]).is_ok());
+        assert!(parse(&["dns", "anna", "learn", "stop"]).is_ok());
+        assert!(parse(&["message", "anna", "Dinner", "is", "ready"]).is_ok());
+        assert!(parse(&["message", "anna"]).is_err());
     }
 }

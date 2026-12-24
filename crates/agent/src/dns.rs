@@ -97,6 +97,9 @@ pub enum Verdict {
     SafeSearch(&'static str),
 }
 
+/// The reason the learning mode can override (`crate::learn`); every other block stays.
+const NOT_ON_WHITELIST: &str = "not on the whitelist";
+
 /// The decision part, without sockets.
 #[derive(Debug, Clone)]
 pub struct Filter {
@@ -143,7 +146,7 @@ impl Filter {
                 return Verdict::Block("block list");
             }
             if self.mode == FilterMode::Whitelist {
-                return Verdict::Block("not on the whitelist");
+                return Verdict::Block(NOT_ON_WHITELIST);
             }
         }
         if self.safe_search
@@ -187,9 +190,18 @@ impl ChildProxy {
     async fn handle(&self, query: &[u8], tcp: bool) -> Option<Vec<u8>> {
         let question = dnsmsg::parse_query(query)?;
         let (day, time) = clock::day_and_time();
-        let verdict = self
+        let verdict = match self
             .filter
-            .decide(&question.name, self.internet.allowed_at(day, time));
+            .decide(&question.name, self.internet.allowed_at(day, time))
+        {
+            Verdict::Block(NOT_ON_WHITELIST)
+                if self.state.learn(&self.child_id, &question.name) =>
+            {
+                info!(child = %self.child_id, domain = %question.name, "learning: let through");
+                Verdict::Forward
+            }
+            verdict => verdict,
+        };
         if !matches!(verdict, Verdict::NxDomain(_)) {
             self.state.log_dns(DnsHit {
                 child_id: self.child_id.clone(),
