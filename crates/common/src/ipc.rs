@@ -6,10 +6,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::policy::InternetMode;
+use crate::policy::Policy;
+use crate::report::DailyReport;
 
-/// The longest line either side accepts.
-pub const MAX_LINE: usize = 64 * 1024;
+/// The longest answer the CLI accepts (a whole policy or a week of reports fits).
+pub const MAX_LINE: usize = 4 * 1024 * 1024;
+/// The most a client may send on one connection (anyone may connect, children too).
+pub const MAX_REQUEST: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
@@ -20,14 +23,40 @@ pub enum IpcRequest {
     Redeem { code: String },
     /// Register this computer with the server (root only).
     Enroll { code: String, server: String },
-    /// Standalone mode: turn a child's internet on, off or back to the schedule (root only). Saved in the
-    /// policy file.
-    SetInternet {
+    /// The current policy (root only).
+    GetPolicy,
+    /// Standalone mode: replace the policy (root only). Refused unless `base_version` is the current version
+    /// (`None`: there is no policy yet), so that two edits never overwrite each other. The agent sets the
+    /// new version, validates, saves the policy file and applies it.
+    SetPolicy {
+        policy: Policy,
+        base_version: Option<u64>,
+    },
+    /// Extra screen time for today, negative to take time away (root only).
+    Grant { child_id: String, seconds: i64 },
+    /// Lock the child's screen or log the child out now (root only).
+    Act {
         child_id: String,
-        mode: InternetMode,
+        action: ChildAction,
+    },
+    /// Lock the child's active session and report whether the lock took effect (root only).
+    TestLock { child_id: String },
+    /// Daily summaries for days `from`..=`to` (`YYYY-MM-DD`). Root sees every child; a child only themselves
+    /// (`child_id` `None`: every visible child).
+    Report {
+        child_id: Option<String>,
+        from: String,
+        to: String,
     },
     /// From the PAM helper: may this user log in now through this PAM service (root only)?
     LoginCheck { user: String, service: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChildAction {
+    Lock,
+    Logout,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,6 +68,12 @@ pub enum IpcResponse {
     },
     Error {
         message: String,
+    },
+    Policy {
+        policy: Option<Policy>,
+    },
+    Reports {
+        reports: Vec<DailyReport>,
     },
     /// The answer to `LoginCheck`; the message is shown to the child.
     Login {
@@ -109,8 +144,21 @@ pub struct ChildStatus {
     pub child_id: String,
     pub uids: Vec<u32>,
     pub logged_in: bool,
-    /// `None`: no limit today (or not computed yet).
+    /// The screen time left now: the smaller of the quota left and the time until the current window ends.
+    /// `None`: no limit today; `Some(0)`: out of time or outside the allowed hours.
     pub remaining_seconds: Option<u64>,
+    /// Screen time counted today.
+    #[serde(default)]
+    pub used_seconds: u64,
+    /// Today's quota plus grants (`None`: no limit).
+    #[serde(default)]
+    pub limit_seconds: Option<u64>,
+    /// Why the child is out of time: `quota` or `window`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_time: Option<String>,
+    /// The result of the last `test-lock` (`None`: never tested).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_works: Option<bool>,
     /// Whether the child may use the internet now.
     #[serde(default = "yes")]
     pub internet: bool,
@@ -159,6 +207,10 @@ mod tests {
                 uids: vec![1001],
                 logged_in: true,
                 remaining_seconds: Some(3600),
+                used_seconds: 600,
+                limit_seconds: Some(4200),
+                out_of_time: None,
+                lock_works: Some(true),
                 internet: true,
             }],
             sessions: vec![],

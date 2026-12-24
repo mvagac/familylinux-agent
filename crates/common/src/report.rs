@@ -1,0 +1,54 @@
+//! Daily summaries from the agent's local store (`familylinux report`). The server builds the same from the
+//! events it gets.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DailyReport {
+    pub child_id: String,
+    /// `YYYY-MM-DD`, the computer's local day.
+    pub day: String,
+    pub screen_seconds: u64,
+    /// The day's quota in today's policy (`None`: no limit).
+    pub limit_seconds: Option<u64>,
+    /// Extra time given by a parent (negative: taken away).
+    pub granted_seconds: i64,
+    /// Periods of screen time, `HH:MM`–`HH:MM` (gaps under 5 minutes are joined).
+    pub periods: Vec<Period>,
+    /// Apps by time, longest first. Time is counted for every app running during screen time, so the sum
+    /// can be more than the screen time.
+    pub apps: Vec<AppUsage>,
+    /// Domains by number of queries, most first (subdomains joined into their site).
+    pub domains: Vec<DomainUsage>,
+    /// Warnings, locks, logouts, refused logins, grants.
+    pub events: Vec<EventEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Period {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppUsage {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainUsage {
+    pub domain: String,
+    pub queries: u64,
+    pub blocked: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventEntry {
+    /// `HH:MM:SS`, local time.
+    pub time: String,
+    pub kind: String,
+    pub detail: String,
+}

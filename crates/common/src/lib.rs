@@ -3,10 +3,12 @@
 
 pub mod accounts;
 pub mod config;
+pub mod duration;
 pub mod ipc;
 pub mod login;
 pub mod policy;
 pub mod protocol;
+pub mod report;
 
 /// Version of the agent and the CLI (both are released together).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -14,6 +16,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Default paths on an installed system.
 pub mod paths {
     pub const CONFIG_FILE: &str = "/etc/familylinux/agent.toml";
+    /// The standalone policy, used when the configuration names no other and no server.
+    pub const POLICY_FILE: &str = "/etc/familylinux/policy.json";
     pub const STATE_DIR: &str = "/var/lib/familylinux";
     pub const SOCKET: &str = "/run/familylinux/agent.sock";
 }

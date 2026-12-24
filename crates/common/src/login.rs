@@ -32,16 +32,32 @@ pub enum Verdict {
     Deny(String),
 }
 
-/// What the policy alone says about `uid` logging in through `service` at this local time.
-pub fn decide(policy: &Policy, uid: u32, service: &str, day: Weekday, time: ClockTime) -> Verdict {
+/// Whether `uid` may log in through `service` at this local time. `quota_left` is the agent's count of the
+/// child's remaining screen time today (`None`: no limit, or not known when the agent is down).
+pub fn decide(
+    policy: &Policy,
+    uid: u32,
+    service: &str,
+    day: Weekday,
+    time: ClockTime,
+    quota_left: Option<u64>,
+) -> Verdict {
     if NOT_A_LOGIN.contains(&service) {
         return Verdict::Allow;
     }
-    match policy.child_of_uid(uid) {
-        Some(child) => outside_windows(child, day, time).map_or(Verdict::Allow, Verdict::Deny),
-        None => Verdict::Allow,
+    let Some(child) = policy.child_of_uid(uid) else {
+        return Verdict::Allow;
+    };
+    if let Some(message) = outside_windows(child, day, time) {
+        return Verdict::Deny(message);
+    }
+    match quota_left {
+        Some(0) => Verdict::Deny(NO_TIME_LEFT.into()),
+        _ => Verdict::Allow,
     }
 }
+
+pub const NO_TIME_LEFT: &str = "No computer time left today.";
 
 fn outside_windows(child: &ChildPolicy, day: Weekday, time: ClockTime) -> Option<String> {
     if child.windows.is_empty() || child.windows.iter().any(|w| w.contains(day, time)) {
@@ -86,15 +102,15 @@ mod tests {
     fn windows() {
         let p = policy();
         assert_eq!(
-            decide(&p, 1001, "lightdm", Weekday::Mon, t("15:00")),
+            decide(&p, 1001, "lightdm", Weekday::Mon, t("15:00"), None),
             Verdict::Allow
         );
         assert_eq!(
-            decide(&p, 1001, "lightdm", Weekday::Mon, t("21:00")),
+            decide(&p, 1001, "lightdm", Weekday::Mon, t("21:00"), None),
             Verdict::Deny("Outside the allowed computer time. Today: 14:00–20:00.".into())
         );
         assert_eq!(
-            decide(&p, 1001, "login", Weekday::Sat, t("07:00")),
+            decide(&p, 1001, "login", Weekday::Sat, t("07:00"), None),
             Verdict::Deny("Outside the allowed computer time. Today: 08:00–21:00.".into())
         );
     }
@@ -103,15 +119,15 @@ mod tests {
     fn not_a_login_or_not_a_child() {
         let p = policy();
         assert_eq!(
-            decide(&p, 1001, "cron", Weekday::Mon, t("23:00")),
+            decide(&p, 1001, "cron", Weekday::Mon, t("23:00"), None),
             Verdict::Allow
         );
         assert_eq!(
-            decide(&p, 1001, "systemd-user", Weekday::Mon, t("23:00")),
+            decide(&p, 1001, "systemd-user", Weekday::Mon, t("23:00"), None),
             Verdict::Allow
         );
         assert_eq!(
-            decide(&p, 1000, "lightdm", Weekday::Mon, t("23:00")),
+            decide(&p, 1000, "lightdm", Weekday::Mon, t("23:00"), None),
             Verdict::Allow
         );
     }
@@ -121,7 +137,24 @@ mod tests {
         let mut p = policy();
         p.children[0].windows.clear();
         assert_eq!(
-            decide(&p, 1001, "sshd", Weekday::Mon, t("03:00")),
+            decide(&p, 1001, "sshd", Weekday::Mon, t("03:00"), None),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn quota_used_up() {
+        let p = policy();
+        assert_eq!(
+            decide(&p, 1001, "lightdm", Weekday::Mon, t("15:00"), Some(0)),
+            Verdict::Deny(NO_TIME_LEFT.into())
+        );
+        assert_eq!(
+            decide(&p, 1001, "lightdm", Weekday::Mon, t("15:00"), Some(60)),
+            Verdict::Allow
+        );
+        assert_eq!(
+            decide(&p, 1001, "cron", Weekday::Mon, t("15:00"), Some(0)),
             Verdict::Allow
         );
     }
@@ -131,7 +164,7 @@ mod tests {
         let mut p = policy();
         p.children[0].windows.truncate(1);
         assert_eq!(
-            decide(&p, 1001, "lightdm", Weekday::Sun, t("12:00")),
+            decide(&p, 1001, "lightdm", Weekday::Sun, t("12:00"), None),
             Verdict::Deny("No computer time today.".into())
         );
     }

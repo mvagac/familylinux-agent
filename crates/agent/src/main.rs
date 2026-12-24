@@ -6,6 +6,7 @@ mod apps;
 mod dns;
 mod dnsmsg;
 mod enforcer;
+mod groups;
 mod input;
 mod ipc;
 mod logind;
@@ -86,7 +87,7 @@ async fn main() -> anyhow::Result<ExitCode> {
                 p.version,
                 p.children.len()
             ),
-            None => println!("No local policy (it comes from the server)"),
+            None => println!("No policy yet (run `familylinux init`, or enroll with a server)"),
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -234,6 +235,10 @@ async fn run(state: Arc<AgentState>) -> anyhow::Result<()> {
     ));
     tasks.spawn(named("dns", dns::run(state.clone(), shutdown.clone())));
     tasks.spawn(named("store", store::run(state.clone(), shutdown.clone())));
+    tasks.spawn(named(
+        "groups",
+        groups::run(state.clone(), shutdown.clone()),
+    ));
     tasks.spawn(named(
         "uplink",
         uplink::run(state.clone(), shutdown.clone()),

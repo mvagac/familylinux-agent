@@ -59,6 +59,11 @@ impl InputActivity {
         }
     }
 
+    /// Time since the last input, counting from the agent's start if there was none yet.
+    pub fn idle(&self) -> Duration {
+        self.idle_for().unwrap_or_else(|| self.origin.elapsed())
+    }
+
     /// Number of devices followed now.
     pub fn devices(&self) -> usize {
         self.devices.load(Ordering::Relaxed)

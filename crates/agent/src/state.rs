@@ -1,6 +1,8 @@
 //! State shared by the parts of the agent.
 
-use std::sync::RwLock;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, RwLock};
 use std::time::Instant;
 
 use anyhow::Context;
@@ -8,11 +10,17 @@ use familylinux_common::VERSION;
 use familylinux_common::config::AgentConfig;
 use familylinux_common::ipc::{AppStatus, ChildStatus, InputStatus, SessionStatus, StatusReport};
 use familylinux_common::policy::Policy;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
+use crate::accounting::Balances;
+use crate::enforcer::Command;
 use crate::input::InputActivity;
 use crate::processes::AppMap;
 use crate::sessions::{SessionMap, SessionSnapshot};
+use crate::store::{DnsHit, Store};
+
+/// DNS queries waiting for the store; more are dropped (the report misses them, nothing else).
+const DNS_LOG_QUEUE: usize = 4096;
 
 pub struct AgentState {
     pub config: AgentConfig,
@@ -26,10 +34,28 @@ pub struct AgentState {
     pub input: InputActivity,
     /// Running apps per uid, published by the process tracker.
     pub apps: watch::Sender<AppMap>,
+    /// Screen time per child, published by the accountant every second.
+    pub balances: watch::Sender<Balances>,
+    /// Set when a grant was saved: the accountant reads today's grants again.
+    pub grants_changed: AtomicBool,
+    pub store: Store,
+    dns_log: mpsc::Sender<DnsHit>,
+    dns_log_rx: Mutex<Option<mpsc::Receiver<DnsHit>>>,
+    /// Lock, logout and lock tests asked for over the socket.
+    pub commands: mpsc::Sender<Command>,
+    commands_rx: Mutex<Option<mpsc::Receiver<Command>>>,
 }
 
 impl AgentState {
+    /// Opens the database in the configured state directory.
     pub fn new(config: AgentConfig, policy: Option<Policy>) -> Self {
+        let store = Store::open(&config.state_dir);
+        Self::with_store(config, policy, store)
+    }
+
+    pub fn with_store(config: AgentConfig, policy: Option<Policy>, store: Store) -> Self {
+        let (dns_log, dns_log_rx) = mpsc::channel(DNS_LOG_QUEUE);
+        let (commands, commands_rx) = mpsc::channel(16);
         Self {
             config,
             started: Instant::now(),
@@ -38,7 +64,29 @@ impl AgentState {
             sessions: watch::Sender::new(SessionMap::new()),
             input: InputActivity::new(),
             apps: watch::Sender::new(AppMap::new()),
+            balances: watch::Sender::new(Balances::new()),
+            grants_changed: AtomicBool::new(false),
+            store,
+            dns_log,
+            dns_log_rx: Mutex::new(Some(dns_log_rx)),
+            commands,
+            commands_rx: Mutex::new(Some(commands_rx)),
         }
+    }
+
+    /// Records a DNS query for the report; drops it if the store is behind.
+    pub fn log_dns(&self, hit: DnsHit) {
+        let _ = self.dns_log.try_send(hit);
+    }
+
+    /// For the store task (once).
+    pub fn take_dns_log(&self) -> Option<mpsc::Receiver<DnsHit>> {
+        self.dns_log_rx.lock().ok()?.take()
+    }
+
+    /// For the enforcer (once).
+    pub fn take_commands(&self) -> Option<mpsc::Receiver<Command>> {
+        self.commands_rx.lock().ok()?.take()
     }
 
     pub fn policy(&self) -> Option<Policy> {
@@ -48,12 +96,10 @@ impl AgentState {
             .clone()
     }
 
-    /// Standalone mode: changes the local policy, saves it to the policy file and tells the other parts.
-    /// The change is kept only if it validates and is saved.
-    pub fn edit_policy(
-        &self,
-        edit: impl FnOnce(&mut Policy) -> Result<(), String>,
-    ) -> Result<(), String> {
+    /// Standalone mode: replaces the local policy, saves it to the policy file and tells the other parts.
+    /// `base_version` must be the current version (`None`: no policy yet), so that an edit made from an older
+    /// copy is refused. Returns the new version. The change is kept only if it validates and is saved.
+    pub fn set_policy(&self, mut policy: Policy, base_version: Option<u64>) -> Result<u64, String> {
         if self.config.server_url.is_some() {
             return Err(
                 "this computer is managed by the server: change the policy on the website".into(),
@@ -61,26 +107,32 @@ impl AgentState {
         }
         let path = self
             .config
-            .policy_file
-            .as_ref()
+            .policy_path()
             .ok_or("no policy file in the configuration")?;
         let mut guard = self.policy.write().unwrap_or_else(|e| e.into_inner());
-        let mut policy = guard.clone().ok_or("no policy loaded")?;
-        edit(&mut policy)?;
-        policy.version += 1;
+        let current = guard.as_ref().map(|p| p.version);
+        if current != base_version {
+            return Err(match current {
+                Some(v) => format!("the policy changed meanwhile (now version {v}); try again"),
+                None => "there is no policy yet: run `familylinux init` first".into(),
+            });
+        }
+        policy.version = current.unwrap_or(0) + 1;
         policy.validate().map_err(|e| e.to_string())?;
-        save_atomically(path, &policy.to_json())
+        save_atomically(&path, &policy.to_json())
             .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        let version = policy.version;
         *guard = Some(policy);
         drop(guard);
         self.policy_changes.send_modify(|n| *n += 1);
-        Ok(())
+        Ok(version)
     }
 
     /// The status for a caller: root sees every child, anyone else only the child with their uid.
     pub fn status_report(&self, caller_uid: Option<u32>) -> StatusReport {
         let policy = self.policy();
         let sessions = self.sessions.borrow().clone();
+        let balances = self.balances.borrow().clone();
         let visible = |uid: u32| caller_uid == Some(0) || caller_uid == Some(uid);
         let children = policy
             .as_ref()
@@ -88,18 +140,27 @@ impl AgentState {
                 p.children
                     .iter()
                     .filter(|c| c.uids.iter().any(|uid| visible(*uid)))
-                    .map(|c| ChildStatus {
-                        child_id: c.child_id.clone(),
-                        uids: c.uids.clone(),
-                        logged_in: sessions
-                            .values()
-                            .any(|s| c.uids.contains(&s.uid) && s.is_interactive()),
-                        // computed by the accountant (phase 1)
-                        remaining_seconds: None,
-                        internet: {
-                            let (day, time) = familylinux_common::policy::local_now();
-                            c.internet.allowed_at(day, time)
-                        },
+                    .map(|c| {
+                        let balance = balances.get(&c.child_id);
+                        ChildStatus {
+                            child_id: c.child_id.clone(),
+                            uids: c.uids.clone(),
+                            logged_in: sessions
+                                .values()
+                                .any(|s| c.uids.contains(&s.uid) && s.is_interactive()),
+                            remaining_seconds: balance.and_then(|b| b.remaining()),
+                            used_seconds: balance.map_or(0, |b| b.used),
+                            limit_seconds: balance.and_then(|b| b.limit),
+                            out_of_time: balance.and_then(|b| b.out_of_time()).map(str::to_owned),
+                            lock_works: self
+                                .store
+                                .get(&lock_test_key(&c.child_id))
+                                .map(|v| v == "ok"),
+                            internet: {
+                                let (day, time) = familylinux_common::policy::local_now();
+                                c.internet.allowed_at(day, time)
+                            },
+                        }
                     })
                     .collect()
             })
@@ -165,22 +226,35 @@ fn session_status(s: &SessionSnapshot) -> SessionStatus {
     }
 }
 
-/// Reads the policy file from the configuration, if one is set.
+/// The key under which the result of the last lock test is kept (`ok` or `failed`).
+pub fn lock_test_key(child_id: &str) -> String {
+    format!("lock_test.{child_id}")
+}
+
+/// Reads the policy file. A missing file is no policy (a fresh install, before `familylinux init`).
 pub fn load_local_policy(config: &AgentConfig) -> anyhow::Result<Option<Policy>> {
-    let Some(path) = &config.policy_file else {
+    let Some(path) = config.policy_path() else {
         return Ok(None);
     };
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
     let policy = Policy::from_json(&text).with_context(|| format!("in {}", path.display()))?;
     Ok(Some(policy))
 }
 
-/// Writes next to the file, then renames, so a crash never leaves half a policy.
+/// Writes next to the file, then renames, so a crash never leaves half a policy. Readable by root only: the
+/// policy holds the secret for offline codes.
 fn save_atomically(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".new");
     std::fs::write(&temporary, text)?;
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
     std::fs::rename(&temporary, path)
 }
 
@@ -207,7 +281,7 @@ mod tests {
     fn state() -> AgentState {
         let policy =
             Policy::from_json(include_str!("../../../examples/policy.json")).expect("example");
-        AgentState::new(AgentConfig::default(), Some(policy))
+        AgentState::with_store(AgentConfig::default(), Some(policy), Store::in_memory())
     }
 
     #[test]
@@ -222,15 +296,16 @@ mod tests {
             ..AgentConfig::default()
         };
         let policy = load_local_policy(&config).expect("loads");
-        let state = AgentState::new(config, policy);
+        let state = AgentState::with_store(config, policy, Store::in_memory());
         let changes = state.policy_changes.subscribe();
 
-        state
-            .edit_policy(|p| {
-                p.child_mut("c1").ok_or("no c1")?.internet.mode = InternetMode::Off;
-                Ok(())
-            })
-            .expect("edited");
+        let mut edited = state.policy().expect("policy");
+        edited.child_mut("c1").expect("c1").internet.mode = InternetMode::Off;
+        assert!(
+            state.set_policy(edited.clone(), Some(41)).is_err(),
+            "old base version"
+        );
+        assert_eq!(state.set_policy(edited, Some(42)), Ok(43));
         let saved = load_local_policy(&state.config)
             .expect("loads")
             .expect("policy");
@@ -239,15 +314,32 @@ mod tests {
         assert!(changes.has_changed().expect("open"));
 
         // an invalid edit changes nothing
-        assert!(
-            state
-                .edit_policy(|p| {
-                    p.children[0].uids = vec![0];
-                    Ok(())
-                })
-                .is_err()
-        );
+        let mut invalid = state.policy().expect("policy");
+        invalid.children[0].uids = vec![0];
+        assert!(state.set_policy(invalid, Some(43)).is_err());
         assert_eq!(state.policy().expect("policy").version, 43);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn the_first_policy_is_created() {
+        let dir = std::env::temp_dir().join(format!("familylinux-init-{}", std::process::id()));
+        let config = AgentConfig {
+            policy_file: Some(dir.join("sub/policy.json")),
+            ..AgentConfig::default()
+        };
+        assert_eq!(load_local_policy(&config).expect("no file is fine"), None);
+        let state = AgentState::with_store(config.clone(), None, Store::in_memory());
+        let policy = Policy::new("UTC", "en");
+        assert!(state.set_policy(policy.clone(), Some(1)).is_err());
+        assert_eq!(state.set_policy(policy, None), Ok(1));
+        let saved = load_local_policy(&config).expect("loads").expect("saved");
+        assert_eq!(saved.version, 1);
+        let mode = std::fs::metadata(dir.join("sub/policy.json"))
+            .expect("exists")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

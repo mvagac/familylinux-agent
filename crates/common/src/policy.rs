@@ -72,24 +72,78 @@ pub enum LimitAction {
 }
 
 impl ChildPolicy {
+    /// A new child with the defaults (ADR-015): no screen-time limit and no time windows until the parent
+    /// sets them, warnings, logout at the limit, fail closed, internet on, DNS protection on.
+    pub fn new(child_id: impl Into<String>, uids: Vec<u32>) -> Self {
+        Self {
+            child_id: child_id.into(),
+            uids,
+            daily_quota: DailyQuota::default(),
+            windows: Vec::new(),
+            apps: Vec::new(),
+            internet: InternetPolicy::default(),
+            dns: DnsPolicy::default(),
+            warnings: default_warnings(),
+            limit_action: LimitAction::default(),
+            grace_seconds: default_grace(),
+            fail_closed: true,
+        }
+    }
+
     /// Whether the time windows allow using the computer at that moment.
     pub fn allowed_at(&self, day: Weekday, time: ClockTime) -> bool {
         self.windows.is_empty() || self.windows.iter().any(|w| w.contains(day, time))
     }
+
+    /// Seconds from `second` (of the day `day`) until the allowed time ends, following windows that touch
+    /// each other, also across midnight. `None`: no windows, or allowed the whole week; `Some(0)`: not allowed
+    /// now.
+    pub fn window_left(&self, day: Weekday, second: u32) -> Option<u64> {
+        if self.windows.is_empty() {
+            return None;
+        }
+        let (mut day, mut at, mut total) = (day, second.min(DAY_SECONDS), 0u64);
+        for _ in 0..8 {
+            if at >= DAY_SECONDS {
+                day = day.succ();
+                at = 0;
+            }
+            let end = self
+                .windows
+                .iter()
+                .filter(|w| {
+                    w.days.contains(day)
+                        && u32::from(w.from.0) * 60 <= at
+                        && at < u32::from(w.to.0) * 60
+                })
+                .map(|w| u32::from(w.to.0) * 60)
+                .max();
+            match end {
+                Some(end) => {
+                    total += u64::from(end - at);
+                    at = end;
+                }
+                None => return Some(total),
+            }
+        }
+        None
+    }
 }
 
-/// Seconds per day, keyed by `mon`…`sun`, or `default` for the days not listed.
+const DAY_SECONDS: u32 = 24 * 3600;
+
+/// Seconds per day, keyed by `mon`…`sun`, or `default` for the days not listed. `null` is unlimited that day.
 /// A day without a value and without `default` is unlimited.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct DailyQuota(pub BTreeMap<String, u32>);
+pub struct DailyQuota(pub BTreeMap<String, Option<u32>>);
 
 impl DailyQuota {
     pub fn for_day(&self, day: Weekday) -> Option<u32> {
-        self.0
-            .get(day_name(day))
-            .or_else(|| self.0.get("default"))
-            .copied()
+        match self.0.get(day_name(day)) {
+            Some(value) => *value,
+            None => self.0.get("default").copied().flatten(),
+        }
     }
 }
 
@@ -102,6 +156,24 @@ pub struct TimeWindow {
 }
 
 impl TimeWindow {
+    /// Parses `mon-fri` and `14:00-20:00`.
+    pub fn parse(days: &str, span: &str) -> Result<Self, String> {
+        let (from, to) = span
+            .split_once('-')
+            .ok_or_else(|| format!("invalid time span {span:?}, expected HH:MM-HH:MM"))?;
+        let window = TimeWindow {
+            days: DaySet::try_from(days.to_string())?,
+            from: ClockTime::try_from(from.trim().to_string())?,
+            to: ClockTime::try_from(to.trim().to_string())?,
+        };
+        if window.from >= window.to {
+            return Err(format!(
+                "{span}: the end must be after the start (split windows across midnight, e.g. 22:00-24:00 and 00:00-06:00)"
+            ));
+        }
+        Ok(window)
+    }
+
     pub fn contains(&self, day: Weekday, time: ClockTime) -> bool {
         self.days.contains(day) && self.from <= time && time < self.to
     }
@@ -189,16 +261,29 @@ impl TryFrom<String> for DaySet {
 }
 
 impl From<DaySet> for String {
+    /// Runs of days as ranges, Monday first: `mon-fri`, `sat-sun`, `mon,wed-thu`.
     fn from(d: DaySet) -> String {
+        let mut runs: Vec<(Weekday, Weekday)> = Vec::new();
         let mut day = Weekday::Mon;
-        let mut names = Vec::new();
-        for _ in 0..7 {
+        for i in 0..7 {
             if d.contains(day) {
-                names.push(day_name(day));
+                match runs.last_mut() {
+                    Some((_, last)) if i > 0 && *last == day.pred() => *last = day,
+                    _ => runs.push((day, day)),
+                }
             }
             day = day.succ();
         }
-        names.join(",")
+        runs.iter()
+            .map(|(first, last)| {
+                if first == last {
+                    day_name(*first).to_owned()
+                } else {
+                    format!("{}-{}", day_name(*first), day_name(*last))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
     }
 }
 
@@ -407,6 +492,18 @@ pub struct MatchRule {
 pub struct PolicyError(pub Vec<String>);
 
 impl Policy {
+    /// An empty policy for standalone use (`familylinux init`).
+    pub fn new(timezone: impl Into<String>, locale: impl Into<String>) -> Self {
+        Self {
+            version: 0,
+            timezone: timezone.into(),
+            locale: locale.into(),
+            children: Vec::new(),
+            app_catalog: Vec::new(),
+            offline_override_secret: None,
+        }
+    }
+
     pub fn from_json(text: &str) -> Result<Self, PolicyError> {
         let policy: Policy =
             serde_json::from_str(text).map_err(|e| PolicyError(vec![e.to_string()]))?;
@@ -441,6 +538,17 @@ impl Policy {
                         child.child_id
                     ));
                 }
+            }
+            if child.child_id.is_empty()
+                || !child
+                    .child_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                problems.push(format!(
+                    "child id {:?}: use letters, digits, - and _",
+                    child.child_id
+                ));
             }
             if let Err(e) = child.dns.upstream() {
                 problems.push(format!("child {}: {e}", child.child_id));
@@ -578,6 +686,67 @@ mod tests {
     }
 
     #[test]
+    fn quota_per_day_with_unlimited_days() {
+        let json = r#"{"version":1,"timezone":"UTC","children":[{"childId":"a","uids":[1001],
+            "dailyQuota":{"default":3600,"sat":null}}]}"#;
+        let policy = Policy::from_json(json).expect("valid");
+        let quota = &policy.children[0].daily_quota;
+        assert_eq!(quota.for_day(Weekday::Mon), Some(3600));
+        assert_eq!(quota.for_day(Weekday::Sat), None);
+        assert_eq!(DailyQuota::default().for_day(Weekday::Mon), None);
+    }
+
+    #[test]
+    fn new_children_get_the_defaults() {
+        let child = ChildPolicy::new("anna", vec![1001]);
+        let json = serde_json::to_string(&Policy {
+            children: vec![child.clone()],
+            ..Policy::new("UTC", "en")
+        })
+        .expect("serializes");
+        // the same as a child written with nothing but its id and uids
+        let parsed = Policy::from_json(&json).expect("valid");
+        assert_eq!(parsed.children[0], child);
+        let minimal =
+            r#"{"version":1,"timezone":"UTC","children":[{"childId":"anna","uids":[1001]}]}"#;
+        assert_eq!(
+            Policy::from_json(minimal).expect("valid").children[0],
+            child
+        );
+        assert!(child.fail_closed && child.dns.safe_search);
+        assert_eq!(child.daily_quota.for_day(Weekday::Mon), None);
+    }
+
+    #[test]
+    fn window_left() {
+        let mut child = ChildPolicy::new("a", vec![1001]);
+        assert_eq!(child.window_left(Weekday::Mon, 0), None);
+        child.windows = vec![
+            TimeWindow::parse("mon-fri", "14:00-20:00").expect("valid"),
+            TimeWindow::parse("fri", "20:00-24:00").expect("valid"),
+            TimeWindow::parse("sat", "00:00-01:00").expect("valid"),
+        ];
+        let at = |h: u32, m: u32| h * 3600 + m * 60;
+        assert_eq!(child.window_left(Weekday::Mon, at(19, 0)), Some(3600));
+        assert_eq!(child.window_left(Weekday::Mon, at(19, 59) + 30), Some(30));
+        assert_eq!(child.window_left(Weekday::Mon, at(20, 0)), Some(0));
+        assert_eq!(child.window_left(Weekday::Mon, at(13, 0)), Some(0));
+        // friday 19:00 → saturday 01:00 through touching windows
+        assert_eq!(child.window_left(Weekday::Fri, at(19, 0)), Some(6 * 3600));
+        child.windows = vec![TimeWindow::parse("mon-sun", "00:00-24:00").expect("valid")];
+        assert_eq!(child.window_left(Weekday::Wed, at(12, 0)), None);
+    }
+
+    #[test]
+    fn parsing_windows() {
+        let w = TimeWindow::parse("sat-sun", "08:00-21:30").expect("valid");
+        assert!(w.contains(Weekday::Sun, t("21:29")));
+        assert!(TimeWindow::parse("mon", "20:00-08:00").is_err());
+        assert!(TimeWindow::parse("mon", "20:00").is_err());
+        assert!(TimeWindow::parse("monday", "08:00-09:00").is_err());
+    }
+
+    #[test]
     fn unknown_fields_are_ignored() {
         let json = r#"{"version":1,"timezone":"UTC","children":[],"someFutureField":true}"#;
         assert!(Policy::from_json(json).is_ok());
@@ -588,9 +757,16 @@ mod tests {
         let d = DaySet::try_from("mon-fri".to_string()).expect("valid");
         assert!(d.contains(Weekday::Mon) && d.contains(Weekday::Fri) && !d.contains(Weekday::Sat));
         let wrap = DaySet::try_from("fri-mon".to_string()).expect("valid");
-        assert_eq!(String::from(wrap), "mon,fri,sat,sun");
+        assert_eq!(String::from(wrap), "mon,fri-sun");
         let list = DaySet::try_from("mon, wed-thu".to_string()).expect("valid");
-        assert_eq!(String::from(list), "mon,wed,thu");
+        assert_eq!(String::from(list), "mon,wed-thu");
+        assert_eq!(String::from(DaySet::ALL), "mon-sun");
+        let weekend = DaySet::try_from("sat,sun".to_string()).expect("valid");
+        assert_eq!(String::from(weekend), "sat-sun");
+        assert_eq!(
+            String::from(DaySet::try_from("wed".to_string()).expect("valid")),
+            "wed"
+        );
         assert!(DaySet::try_from("monday".to_string()).is_err());
     }
 

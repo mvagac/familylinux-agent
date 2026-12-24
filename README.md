@@ -8,26 +8,27 @@ counts screen time and enforces the policy. Design: [`../docs/agent.md`](../docs
 ```
 crates/common   familylinux-common: config, policy document, agent ↔ server protocol, local IPC types
 crates/agent    familylinux-agent: the daemon (one module per part, see src/main.rs)
-crates/cli      familylinux: CLI for everyone (status), children (redeem), and root (enroll)
+crates/cli      familylinux: CLI for everyone (status, report) and root (init, child, time, window, grant, …)
 examples/       policy.json: example policy, also used by the tests
 packaging/      systemd unit and default config for the .deb
-dev/            configuration for running from the source tree without root
+dev/            configuration for running from the source tree without root, root test scripts
 ```
 
 Agent modules (`crates/agent/src`):
 
 | Module | Part | Status |
 |---|---|---|
-| `ipc` | local Unix socket for the CLI and PAM helper | ✅ works (status with children and sessions; redeem/enroll answer "not yet") |
+| `ipc` | local Unix socket for the CLI and PAM helper | ✅ status, report, policy get/set, grant, lock/logout, test-lock, login check; redeem/enroll answer "not yet" |
 | `state` | shared state, shutdown signal | ✅ |
 | `sessions`, `logind` | logind over D-Bus: sessions, active/locked/idle, lock/terminate | ✅ spike done (`docs/spikes/logind.md`) |
 | `processes`, `proc_events`, `procfs`, `apps` | kernel process events, `/proc`, app identification | ✅ spike done (`docs/spikes/processes.md`) |
 | `input` | last keyboard/mouse/touch/gamepad activity (evdev) | ✅ spike done (`docs/spikes/input.md`) |
 | `notifier` | notifications on the child's session bus (a helper running as the child) | ✅ spike done (`docs/spikes/notifier.md`) |
-| `enforcer` | warn, lock, logout, kill | phase 1 |
+| `enforcer` | warnings, lock (relock, fallback to logout), grace → logout → kill leftovers, lock test | ✅ phase 1 |
 | `familylinux pam-check`, `login` (common) | PAM login check | ✅ spike done (`docs/spikes/pam.md`) |
-| `accounting` | screen-time counting, ledger | phase 1 |
-| `store` | SQLite | phase 1 |
+| `accounting` | screen time per child (session in use + recent input), balances, app time | ✅ phase 1 |
+| `store` | SQLite ledger: minutes, app time, grants, events, domain counts; 90 days | ✅ phase 1 |
+| `groups` | keeps the `familylinux-child` group in step with the policy (root) | ✅ phase 1 |
 | `network`, `dns`, `dnsmsg` | nftables rules per child, DNS proxy | ✅ spike done (`docs/spikes/network.md`) |
 | `uplink` | WebSocket to the server | phase 2 |
 
@@ -40,15 +41,21 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-Run without root (tracking and enforcement are inactive, but the socket and policy loading work).
-The dev config uses a copy of the example policy, because CLI commands save changes to it:
+Run without root: sessions, apps, screen time, notifications, the DNS proxy and the CLI work; input devices,
+firewall rules and the group need root. The dev config has `dry_run = true`: locks and logouts are only logged,
+so you can make your own account a child. The CLI accepts changes from the agent's own uid like from root.
 
 ```sh
-mkdir -p target/dev && cp examples/policy.json target/dev/policy.json   # once
-cargo run -p familylinux-agent -- --config dev/agent.toml          # the agent
-cargo run -p familylinux -- --socket target/dev/agent.sock status  # in another terminal
+cargo run -p familylinux-agent -- --config dev/agent.toml          # the agent (no policy yet)
+alias fl='cargo run -q -p familylinux -- --socket target/dev/agent.sock'
+fl init && fl child add me --user $USER && fl time me 2m            # in another terminal
+fl status; fl report; fl grant me 5m; fl policy show
 cargo run -p familylinux-agent -- --config dev/agent.toml --check  # just check config + policy
 ```
+
+Or start from the example policy: `mkdir -p target/dev && cp examples/policy.json target/dev/policy.json`.
+
+Real enforcement (root, a test account `fltest`, 3 minutes, then logout or lock): `sudo dev/test-enforcement.sh [lock]`.
 
 Running apps of every regular user: `./target/debug/familylinux-agent --config dev/agent.toml --probe-processes 10`
 

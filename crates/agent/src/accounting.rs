@@ -1,14 +1,355 @@
-//! Time accountant: counts screen time (an active, unlocked session with recent input) with
-//! monotonic clock deltas, keeps the daily ledger and computes the remaining time per child.
+//! Time accountant: counts screen time with monotonic clock deltas, keeps the ledger in the store and publishes
+//! each child's balance ([`AgentState::balances`]) every second.
 //!
-//! Not implemented yet: phase 1 (`docs/roadmap.md`).
+//! A second counts for a child when one of the child's sessions is in use (interactive, in the foreground, not
+//! locked) **and** there was keyboard/mouse input in the last [`IDLE_LIMIT`], or an app of a category in
+//! [`COUNTS_WHILE_IDLE`] runs (watching a film). Several sessions of the child count once. App time: every app
+//! of the child that runs during a counted second gets the second (without focus data this is an
+//! approximation, `docs/agent.md` §3). Nothing counts while the child is out of time (the grace period before
+//! the logout, a session that stays unlocked although it should be locked).
+//!
+//! The day is the computer's local date. The monotonic clock does not run during suspend, and a changed wall
+//! clock neither adds nor removes counted time (only which day it belongs to).
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use chrono::{Datelike, Local, Timelike};
+use familylinux_common::policy::ChildPolicy;
+use tracing::{debug, info, warn};
 
 use crate::state::{AgentState, Shutdown};
+use crate::store::UsageBatch;
 
-pub async fn run(_state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Result<()> {
-    tracing::debug!("not implemented yet");
-    shutdown.wait().await;
+/// Without input for this long, screen time stops counting.
+pub const IDLE_LIMIT: Duration = Duration::from_secs(300);
+/// Apps of these categories keep screen time counting without input.
+pub const COUNTS_WHILE_IDLE: &[&str] = &["media"];
+const TICK: Duration = Duration::from_secs(1);
+const FLUSH_INTERVAL: Duration = Duration::from_secs(10);
+/// A longer gap between ticks (the agent was stopped by a debugger, the machine was very busy) counts this much.
+const MAX_DELTA: Duration = Duration::from_secs(5);
+const CLOCK_JUMP: i64 = 120;
+
+/// A child's screen time today.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Balance {
+    /// `YYYY-MM-DD`.
+    pub day: String,
+    /// Counted today, seconds.
+    pub used: u64,
+    /// Today's quota plus grants (`None`: no limit).
+    pub limit: Option<u64>,
+    /// `limit - used` (`None`: no limit).
+    pub quota_left: Option<u64>,
+    /// Until the current time window ends (`None`: no windows; `Some(0)`: outside the windows).
+    pub window_left: Option<u64>,
+    /// Whether the last second counted.
+    pub counting: bool,
+}
+
+impl Balance {
+    /// The time left now: the smaller of the quota left and the window left.
+    pub fn remaining(&self) -> Option<u64> {
+        match (self.quota_left, self.window_left) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Why there is no time left: `window` or `quota`.
+    pub fn out_of_time(&self) -> Option<&'static str> {
+        if self.window_left == Some(0) {
+            Some("window")
+        } else if self.quota_left == Some(0) {
+            Some("quota")
+        } else {
+            None
+        }
+    }
+}
+
+/// child id → balance.
+pub type Balances = BTreeMap<String, Balance>;
+
+/// The balance from the policy and the ledger.
+pub fn balance(
+    child: &ChildPolicy,
+    day: &str,
+    weekday: chrono::Weekday,
+    second_of_day: u32,
+    used_ms: u64,
+    granted: i64,
+    counting: bool,
+) -> Balance {
+    let used = used_ms / 1000;
+    let limit = child
+        .daily_quota
+        .for_day(weekday)
+        .map(|quota| (i64::from(quota) + granted).max(0) as u64);
+    Balance {
+        day: day.to_owned(),
+        used,
+        limit,
+        quota_left: limit.map(|l| l.saturating_sub(used)),
+        window_left: child.window_left(weekday, second_of_day),
+        counting,
+    }
+}
+
+struct Ledger {
+    day: String,
+    used_ms: u64,
+    granted: i64,
+}
+
+pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Result<()> {
+    let mut accountant = Accountant::new();
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut flush = tokio::time::interval(FLUSH_INTERVAL);
+    flush.tick().await;
+    loop {
+        tokio::select! {
+            _ = shutdown.wait() => break,
+            _ = tick.tick() => accountant.tick(&state),
+            _ = flush.tick() => accountant.flush(&state),
+        }
+    }
+    accountant.flush(&state);
     Ok(())
+}
+
+struct Accountant {
+    ledgers: HashMap<String, Ledger>,
+    batch: UsageBatch,
+    last: Instant,
+    last_wall: chrono::DateTime<Local>,
+}
+
+impl Accountant {
+    fn new() -> Self {
+        Self {
+            ledgers: HashMap::new(),
+            batch: UsageBatch::default(),
+            last: Instant::now(),
+            last_wall: Local::now(),
+        }
+    }
+
+    fn tick(&mut self, state: &AgentState) {
+        let now = Instant::now();
+        let delta = now.duration_since(self.last).min(MAX_DELTA);
+        self.last = now;
+        let wall = Local::now();
+        let drift = (wall - self.last_wall).num_seconds() - delta.as_secs() as i64;
+        if drift.abs() > CLOCK_JUMP {
+            warn!(seconds = drift, "the wall clock jumped");
+        }
+        self.last_wall = wall;
+
+        let day = wall.format("%Y-%m-%d").to_string();
+        let weekday = wall.weekday();
+        let second = wall.num_seconds_from_midnight();
+        let minute = second / 60;
+        let reload_grants = state.grants_changed.swap(false, Ordering::Relaxed);
+        let Some(policy) = state.policy() else {
+            state.balances.send_if_modified(|b| {
+                let changed = !b.is_empty();
+                b.clear();
+                changed
+            });
+            return;
+        };
+        let sessions = state.sessions.borrow().clone();
+        let apps = state.apps.borrow().clone();
+        let input_recent = !state.input.has_access() || state.input.idle() < IDLE_LIMIT;
+        let ms = delta.as_millis() as u64;
+
+        let mut balances = Balances::new();
+        for child in &policy.children {
+            let ledger = self
+                .ledgers
+                .entry(child.child_id.clone())
+                .or_insert_with(|| Ledger {
+                    day: String::new(),
+                    used_ms: 0,
+                    granted: 0,
+                });
+            if ledger.day != day {
+                *ledger = load(state, &child.child_id, &day, &self.batch);
+                debug!(child = %child.child_id, %day, used = ledger.used_ms / 1000, granted = ledger.granted, "ledger loaded");
+            } else if reload_grants {
+                ledger.granted = state
+                    .store
+                    .granted(&child.child_id, &day)
+                    .unwrap_or_else(|e| {
+                        warn!("cannot read grants: {e}");
+                        ledger.granted
+                    });
+            }
+
+            let in_use = sessions
+                .values()
+                .any(|s| child.uids.contains(&s.uid) && s.in_use());
+            let child_apps: Vec<_> = child
+                .uids
+                .iter()
+                .filter_map(|uid| apps.get(uid))
+                .flat_map(|a| a.values())
+                .collect();
+            let idle_app = child_apps
+                .iter()
+                .any(|a| COUNTS_WHILE_IDLE.contains(&a.category.as_str()));
+            // out of time (logged out after the grace period, or locked): not counted, so that a grant of
+            // 30 min gives 30 min
+            let out_of_time = balance(
+                child,
+                &day,
+                weekday,
+                second,
+                ledger.used_ms,
+                ledger.granted,
+                false,
+            )
+            .remaining()
+                == Some(0);
+            let counting = in_use && (input_recent || idle_app) && !out_of_time;
+            if counting {
+                ledger.used_ms += ms;
+                *self
+                    .batch
+                    .minutes
+                    .entry((child.child_id.clone(), day.clone(), minute))
+                    .or_default() += ms;
+                for app in &child_apps {
+                    let entry = self
+                        .batch
+                        .apps
+                        .entry((child.child_id.clone(), day.clone(), app.id.clone()))
+                        .or_insert_with(|| (app.name.clone(), app.category.clone(), 0));
+                    entry.2 += ms;
+                }
+            }
+            balances.insert(
+                child.child_id.clone(),
+                balance(
+                    child,
+                    &day,
+                    weekday,
+                    second,
+                    ledger.used_ms,
+                    ledger.granted,
+                    counting,
+                ),
+            );
+        }
+        self.ledgers.retain(|id, _| balances.contains_key(id));
+        state.balances.send_if_modified(|b| {
+            let changed = *b != balances;
+            *b = balances;
+            changed
+        });
+    }
+
+    fn flush(&mut self, state: &AgentState) {
+        if self.batch.is_empty() {
+            return;
+        }
+        match state.store.add_usage(&self.batch) {
+            Ok(()) => self.batch = UsageBatch::default(),
+            // kept and tried again with the next flush
+            Err(e) => warn!("cannot save screen time: {e}"),
+        }
+    }
+}
+
+/// Today's ledger from the store, plus what is counted but not saved yet.
+fn load(state: &AgentState, child: &str, day: &str, batch: &UsageBatch) -> Ledger {
+    let saved = state.store.used_ms(child, day).unwrap_or_else(|e| {
+        warn!("cannot read screen time: {e}");
+        0
+    });
+    let pending: u64 = batch
+        .minutes
+        .iter()
+        .filter(|((c, d, _), _)| c == child && d == day)
+        .map(|(_, ms)| ms)
+        .sum();
+    let granted = state.store.granted(child, day).unwrap_or_else(|e| {
+        warn!("cannot read grants: {e}");
+        0
+    });
+    if saved + pending > 0 {
+        info!(
+            child,
+            used = (saved + pending) / 1000,
+            "screen time so far today"
+        );
+    }
+    Ledger {
+        day: day.to_owned(),
+        used_ms: saved + pending,
+        granted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Weekday;
+    use familylinux_common::policy::{DailyQuota, TimeWindow};
+
+    fn child() -> ChildPolicy {
+        let mut child = ChildPolicy::new("c1", vec![1001]);
+        child.daily_quota = DailyQuota([("default".to_string(), Some(3600))].into());
+        child
+    }
+
+    #[test]
+    fn quota_and_grants() {
+        let b = balance(&child(), "d", Weekday::Mon, 0, 1_000_500, 0, true);
+        assert_eq!(b.used, 1000);
+        assert_eq!(b.limit, Some(3600));
+        assert_eq!(b.remaining(), Some(2600));
+        assert_eq!(b.out_of_time(), None);
+
+        let b = balance(&child(), "d", Weekday::Mon, 0, 4_000_000, 0, true);
+        assert_eq!(b.remaining(), Some(0));
+        assert_eq!(b.out_of_time(), Some("quota"));
+
+        let b = balance(&child(), "d", Weekday::Mon, 0, 4_000_000, 1800, true);
+        assert_eq!(b.limit, Some(5400));
+        assert_eq!(b.remaining(), Some(1400));
+
+        // taking away more than the quota
+        let b = balance(&child(), "d", Weekday::Mon, 0, 0, -7200, true);
+        assert_eq!(b.limit, Some(0));
+        assert_eq!(b.remaining(), Some(0));
+    }
+
+    #[test]
+    fn no_limit_by_default() {
+        let c = ChildPolicy::new("c1", vec![1001]);
+        let b = balance(&c, "d", Weekday::Mon, 0, 99_000_000, 600, true);
+        assert_eq!(b.limit, None);
+        assert_eq!(b.remaining(), None);
+        assert_eq!(b.out_of_time(), None);
+    }
+
+    #[test]
+    fn windows_limit_the_remaining_time() {
+        let mut c = child();
+        c.windows = vec![TimeWindow::parse("mon-fri", "14:00-20:00").expect("valid")];
+        let at = |h: u32, m: u32| h * 3600 + m * 60;
+        let b = balance(&c, "d", Weekday::Mon, at(19, 50), 0, 0, true);
+        assert_eq!(b.remaining(), Some(600));
+        let b = balance(&c, "d", Weekday::Mon, at(15, 0), 3_300_000, 0, true);
+        assert_eq!(b.remaining(), Some(300), "the quota ends first");
+        let b = balance(&c, "d", Weekday::Mon, at(21, 0), 0, 0, true);
+        assert_eq!(b.remaining(), Some(0));
+        assert_eq!(b.out_of_time(), Some("window"));
+    }
 }

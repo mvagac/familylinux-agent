@@ -33,6 +33,7 @@ use tracing::{debug, error, info, warn};
 use crate::dnsmsg::{self, Question, TYPE_A, TYPE_AAAA};
 use crate::network::OWN_MARK;
 use crate::state::{AgentState, Shutdown};
+use crate::store::DnsHit;
 
 /// The first child's port; the next child gets the next one.
 const PORT_BASE: u16 = 5301;
@@ -173,6 +174,7 @@ fn safe_variant(name: &str) -> Option<&'static str> {
 
 /// One child's proxy.
 struct ChildProxy {
+    state: Arc<AgentState>,
     child_id: String,
     filter: Filter,
     internet: InternetPolicy,
@@ -187,6 +189,13 @@ impl ChildProxy {
         let verdict = self
             .filter
             .decide(&question.name, self.internet.allowed_at(day, time));
+        if !matches!(verdict, Verdict::NxDomain(_)) {
+            self.state.log_dns(DnsHit {
+                child_id: self.child_id.clone(),
+                name: question.name.clone(),
+                blocked: matches!(verdict, Verdict::Block(_)),
+            });
+        }
         match verdict {
             Verdict::Forward => {
                 debug!(child = %self.child_id, domain = %question.name, qtype = question.qtype, "query");
@@ -348,7 +357,7 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
         let mut servers = JoinSet::new();
         if let Some(policy) = state.policy() {
             for (index, child) in policy.children.iter().enumerate() {
-                if let Err(e) = start(&mut servers, &state.config, child, port(index)).await {
+                if let Err(e) = start(&mut servers, &state, child, port(index)).await {
                     // the child's DNS stays redirected to a closed port: no DNS (fail closed)
                     error!(child = %child.child_id, "cannot start the DNS proxy: {e:#}");
                 }
@@ -369,7 +378,7 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
 
 async fn start(
     servers: &mut JoinSet<()>,
-    config: &AgentConfig,
+    state: &Arc<AgentState>,
     child: &ChildPolicy,
     port: u16,
 ) -> anyhow::Result<()> {
@@ -381,8 +390,9 @@ async fn start(
         anyhow::bail!("no upstream DNS server");
     }
     let proxy = Arc::new(ChildProxy {
+        state: state.clone(),
         child_id: child.child_id.clone(),
-        filter: Filter::new(child, server_host(config).as_deref()),
+        filter: Filter::new(child, server_host(&state.config).as_deref()),
         internet: child.internet.clone(),
         upstream,
         in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),

@@ -1,8 +1,10 @@
 # Configuration for running the agent from the source tree without root (see README.md).
-# Paths are relative to the agent/ folder.
-# a copy, because `familylinux internet …` saves changes to it:
-#   mkdir -p target/dev && cp examples/policy.json target/dev/policy.json
+# Paths are relative to the agent/ folder. Start without a policy and create one with the CLI:
+#   cargo run -p familylinux -- --socket target/dev/agent.sock init
+# or copy the example: mkdir -p target/dev && cp examples/policy.json target/dev/policy.json
 policy_file = "target/dev/policy.json"
 state_dir = "target/dev/state"
 socket = "target/dev/agent.sock"
 log_level = "familylinux_agent=debug,info"
+# locks and logouts are only logged: put your own account into the policy without being logged out
+dry_run = true

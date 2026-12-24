@@ -108,10 +108,19 @@ pub async fn run_for(
     reload.tick().await;
     let mut publish = tokio::time::interval(PUBLISH_INTERVAL);
     publish.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let follows_policy = matches!(tracker.users, Users::Only(_));
+    let mut changes = state.policy_changes.subscribe();
 
     loop {
         tokio::select! {
             _ = shutdown.wait() => return Ok(()),
+            Ok(()) = changes.changed(), if follows_policy => {
+                // children or the catalog may have changed: start over with the new policy
+                let catalog = state.policy().map(|p| p.app_catalog).unwrap_or_default();
+                tracker = Tracker::new(Path::new(PROC), Users::from_policy(&state), &catalog);
+                tracker.resync(&state);
+                tracker.publish(&state);
+            }
             _ = resync.tick() => tracker.resync(&state),
             _ = reload.tick() => tracker.reload_desktop_index(),
             _ = publish.tick(), if tracker.dirty => tracker.publish(&state),

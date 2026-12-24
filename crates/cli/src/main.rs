@@ -1,25 +1,56 @@
-//! `familylinux`: asks the local agent for the remaining time, redeems offline codes, enrolls the computer
-//! and, in standalone mode, changes the policy.
+//! `familylinux`: the command line of FamilyLinux. Anyone can see their remaining time; root sets up children,
+//! limits and the internet in standalone mode (ADR-015, `docs/cli.md`) and reads the daily summaries.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
+use chrono::{Local, NaiveDate, Weekday};
 use clap::{Parser, Subcommand};
 use familylinux_common::config::AgentConfig;
-use familylinux_common::ipc::{self, IpcRequest, IpcResponse, StatusReport};
+use familylinux_common::ipc::{self, ChildAction, IpcRequest, IpcResponse, StatusReport};
 use familylinux_common::login::{self, Verdict};
-use familylinux_common::policy::{InternetMode, Policy, local_now};
-use familylinux_common::{CHILD_GROUP, accounts, paths};
+use familylinux_common::policy::{
+    ChildPolicy, DailyQuota, DaySet, InternetMode, LimitAction, Policy, TimeWindow, day_name,
+    local_now,
+};
+use familylinux_common::report::DailyReport;
+use familylinux_common::{CHILD_GROUP, accounts, duration, paths};
+
+/// `println!` that ends quietly when the reader is gone (`familylinux report | head`) instead of panicking.
+macro_rules! out {
+    () => {
+        out!("")
+    };
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        if writeln!(std::io::stdout(), $($arg)*).is_err() {
+            std::process::exit(0);
+        }
+    }};
+}
+
+const LOCALES: &[&str] = &["en", "sk", "de", "es", "fr"];
+const WEEK: [Weekday; 7] = [
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+    Weekday::Sat,
+    Weekday::Sun,
+];
 
 #[derive(Parser)]
 #[command(
     name = "familylinux",
     version,
-    about = "FamilyLinux: remaining computer time and agent control"
+    about = "FamilyLinux: computer time and internet for children",
+    after_help = "Changing commands need sudo. Without a command: status."
 )]
 struct Cli {
     /// The agent's socket.
@@ -37,9 +68,80 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The daily summary: screen time, periods, apps, websites, events.
+    Report {
+        /// The child (default: every child you may see).
+        child: Option<String>,
+        /// today, yesterday or YYYY-MM-DD.
+        #[arg(long, default_value = "today")]
+        day: String,
+        /// The 7 days up to --day, one line each.
+        #[arg(long)]
+        week: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start standalone use: create the policy (needs sudo).
+    Init {
+        /// IANA time zone (default: the computer's).
+        #[arg(long)]
+        timezone: Option<String>,
+        /// Language of the messages to children: en, sk, de, es, fr (default: from $LANG).
+        #[arg(long)]
+        locale: Option<String>,
+    },
+    /// Add, remove or list children (needs sudo).
+    Child {
+        #[command(subcommand)]
+        action: ChildCommand,
+    },
+    /// Show, check or edit the whole policy (needs sudo, except check).
+    Policy {
+        #[command(subcommand)]
+        action: PolicyCommand,
+    },
+    /// Daily screen time: `time anna 2h`, `time anna 3h --days sat-sun`, `time anna unlimited`.
+    Time {
+        child: String,
+        /// A duration (2h, 1h30m, 90m) or `unlimited`.
+        amount: String,
+        /// Only these days (mon-fri, sat,sun, …); without it the amount is for every day.
+        #[arg(long)]
+        days: Option<String>,
+    },
+    /// When the computer may be used: `window anna add mon-fri 14:00-20:00`, `window anna clear`.
+    Window {
+        child: String,
+        #[command(subcommand)]
+        action: WindowCommand,
+    },
+    /// Extra time today: `grant anna 30m`; negative takes time away: `grant anna -15m`.
+    Grant {
+        child: String,
+        #[arg(allow_hyphen_values = true)]
+        amount: String,
+    },
+    /// Lock the child's screen now.
+    Lock { child: String },
+    /// Log the child out now.
+    Logout { child: String },
+    /// What happens when the time is up: logout (works everywhere) or lock (test it first with test-lock).
+    LimitAction {
+        child: String,
+        #[arg(value_enum)]
+        action: LimitActionArg,
+    },
+    /// Check whether locking works on this computer: locks the child's screen (the child must be logged in).
+    TestLock { child: String },
+    /// Internet: `internet anna off`, `internet anna on`, `internet anna window add mon-sun 07:00-20:30`.
+    Internet {
+        child: String,
+        #[command(subcommand)]
+        action: InternetCommand,
+    },
     /// Use a code from a parent to get more time without internet.
     Redeem { code: String },
-    /// Connect this computer to a family (needs sudo). The code is shown on the website.
+    /// Connect this computer to the website (needs sudo). The code is shown on the website.
     Enroll {
         code: String,
         #[arg(long, default_value = "https://familylinux.org")]
@@ -52,20 +154,66 @@ enum Command {
         #[arg(long, default_value = paths::CONFIG_FILE)]
         config: PathBuf,
     },
-    /// Standalone mode: turn a child's internet on or off, or back to the schedule (needs sudo).
-    Internet {
-        /// The child's id in the policy.
-        child: String,
-        #[arg(value_enum)]
-        mode: Internet,
+}
+
+#[derive(Subcommand)]
+enum ChildCommand {
+    /// Add a child with the default rules (no time limit yet, internet protection on).
+    Add {
+        /// A short id: letters, digits, - and _ (e.g. the child's name).
+        id: String,
+        /// The child's login on this computer (repeat for several accounts).
+        #[arg(long = "user", required = true)]
+        users: Vec<String>,
+    },
+    Remove {
+        id: String,
+    },
+    List,
+}
+
+#[derive(Subcommand)]
+enum PolicyCommand {
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check the policy file without the agent.
+    Check {
+        /// The file (default: the one in the agent's configuration).
+        file: Option<PathBuf>,
+        #[arg(long, default_value = paths::CONFIG_FILE)]
+        config: PathBuf,
+    },
+    /// Edit the policy as JSON in $EDITOR; it is applied only if it is valid.
+    Edit,
+}
+
+#[derive(Subcommand)]
+enum WindowCommand {
+    /// Add a time window: days (mon-fri, sat,sun) and hours (14:00-20:00).
+    Add { days: String, hours: String },
+    /// Remove all windows (any time allowed).
+    Clear,
+}
+
+#[derive(Subcommand)]
+enum InternetCommand {
+    On,
+    Off,
+    /// Follow the internet windows.
+    Schedule,
+    /// Internet windows: `add mon-sun 07:00-20:30` (switches to the schedule) or `clear` (internet on).
+    Window {
+        #[command(subcommand)]
+        action: WindowCommand,
     },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum Internet {
-    On,
-    Off,
-    Schedule,
+enum LimitActionArg {
+    Logout,
+    Lock,
 }
 
 fn main() -> ExitCode {
@@ -83,41 +231,75 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
-    let (request, json) = match cli.command.unwrap_or(Command::Status { json: false }) {
-        Command::Status { json } => (IpcRequest::Status, json),
-        Command::Redeem { code } => (IpcRequest::Redeem { code }, false),
-        Command::Enroll { code, server } => (IpcRequest::Enroll { code, server }, false),
+    let socket = cli.socket.as_path();
+    match cli.command.unwrap_or(Command::Status { json: false }) {
+        Command::Status { json } => {
+            let report = match ask(socket, &IpcRequest::Status)? {
+                IpcResponse::Status(report) => report,
+                other => return unexpected(other),
+            };
+            if json {
+                out!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_status(&report);
+            }
+        }
+        Command::Report {
+            child,
+            day,
+            week,
+            json,
+        } => report(socket, child, &day, week, json)?,
+        Command::Init { timezone, locale } => init(socket, timezone, locale)?,
+        Command::Child { action } => child_command(socket, action)?,
+        Command::Policy { action } => policy_command(socket, action)?,
+        Command::Time {
+            child,
+            amount,
+            days,
+        } => set_time(socket, &child, &amount, days.as_deref())?,
+        Command::Window { child, action } => edit(socket, |p| {
+            let c = child_mut(p, &child)?;
+            change_windows(&mut c.windows, &action, &child, "Computer time")
+        })?,
+        Command::Grant { child, amount } => {
+            let seconds = duration::parse(&amount).map_err(anyhow::Error::msg)?;
+            ok(ask(
+                socket,
+                &IpcRequest::Grant {
+                    child_id: child,
+                    seconds,
+                },
+            )?)?;
+        }
+        Command::Lock { child } => act(socket, child, ChildAction::Lock)?,
+        Command::Logout { child } => act(socket, child, ChildAction::Logout)?,
+        Command::LimitAction { child, action } => limit_action(socket, &child, action)?,
+        Command::TestLock { child } => {
+            out!(
+                "Locking the screen of {child} and waiting up to 10 s for the desktop to confirm…"
+            );
+            ok(ask(socket, &IpcRequest::TestLock { child_id: child })?)?;
+        }
+        Command::Internet { child, action } => {
+            edit(socket, |p| internet(child_mut(p, &child)?, &child, action))?
+        }
+        Command::Redeem { code } => ok(ask(socket, &IpcRequest::Redeem { code })?)?,
+        Command::Enroll { code, server } => ok(ask(socket, &IpcRequest::Enroll { code, server })?)?,
         Command::PamCheck { .. } => unreachable!("handled in main"),
-        Command::Internet { child, mode } => {
-            let mode = match mode {
-                Internet::On => InternetMode::On,
-                Internet::Off => InternetMode::Off,
-                Internet::Schedule => InternetMode::Schedule,
-            };
-            let request = IpcRequest::SetInternet {
-                child_id: child,
-                mode,
-            };
-            (request, false)
-        }
-    };
-    let response = ask(&cli.socket, &request, Duration::from_secs(10))?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&response)?);
-        return Ok(());
-    }
-    match response {
-        IpcResponse::Status(report) => print_status(&report),
-        IpcResponse::Ok { message } => println!("{message}"),
-        IpcResponse::Error { message } => anyhow::bail!("{message}"),
-        IpcResponse::Login { allowed, message } => {
-            println!("allowed: {allowed} {}", message.unwrap_or_default());
-        }
     }
     Ok(())
 }
 
-fn ask(socket: &Path, request: &IpcRequest, timeout: Duration) -> anyhow::Result<IpcResponse> {
+fn ask(socket: &Path, request: &IpcRequest) -> anyhow::Result<IpcResponse> {
+    ask_within(socket, request, Duration::from_secs(30))
+}
+
+fn ask_within(
+    socket: &Path,
+    request: &IpcRequest,
+    timeout: Duration,
+) -> anyhow::Result<IpcResponse> {
     let mut stream = UnixStream::connect(socket).with_context(|| {
         format!(
             "cannot reach the agent at {} (is familylinux-agent running?)",
@@ -134,6 +316,637 @@ fn ask(socket: &Path, request: &IpcRequest, timeout: Duration) -> anyhow::Result
         "the agent closed the connection without answering"
     );
     serde_json::from_str(line.trim_end()).context("the agent's answer is not valid")
+}
+
+/// Prints an `Ok` answer; an error answer becomes an error.
+fn ok(response: IpcResponse) -> anyhow::Result<()> {
+    match response {
+        IpcResponse::Ok { message } => {
+            out!("{message}");
+            Ok(())
+        }
+        other => unexpected(other),
+    }
+}
+
+fn unexpected<T>(response: IpcResponse) -> anyhow::Result<T> {
+    match response {
+        IpcResponse::Error { message } => bail!("{message}"),
+        other => bail!("unexpected answer from the agent: {other:?}"),
+    }
+}
+
+fn get_policy(socket: &Path) -> anyhow::Result<Option<Policy>> {
+    match ask(socket, &IpcRequest::GetPolicy)? {
+        IpcResponse::Policy { policy } => Ok(policy),
+        other => unexpected(other),
+    }
+}
+
+/// Reads the policy from the agent, changes it and sends it back; the agent refuses it if someone else changed
+/// the policy in between.
+fn edit(
+    socket: &Path,
+    change: impl FnOnce(&mut Policy) -> anyhow::Result<String>,
+) -> anyhow::Result<()> {
+    let mut policy =
+        get_policy(socket)?.context("there is no policy yet: run `sudo familylinux init` first")?;
+    let base_version = Some(policy.version);
+    let message = change(&mut policy)?;
+    set_policy(socket, policy, base_version)?;
+    out!("{message}");
+    Ok(())
+}
+
+fn set_policy(socket: &Path, policy: Policy, base_version: Option<u64>) -> anyhow::Result<()> {
+    match ask(
+        socket,
+        &IpcRequest::SetPolicy {
+            policy,
+            base_version,
+        },
+    )? {
+        IpcResponse::Ok { .. } => Ok(()),
+        other => unexpected(other),
+    }
+}
+
+fn child_mut<'a>(policy: &'a mut Policy, id: &str) -> anyhow::Result<&'a mut ChildPolicy> {
+    let known: Vec<String> = policy.children.iter().map(|c| c.child_id.clone()).collect();
+    policy.child_mut(id).with_context(|| {
+        if known.is_empty() {
+            format!("no child {id:?}: add one with `familylinux child add`")
+        } else {
+            format!("no child {id:?} (children: {})", known.join(", "))
+        }
+    })
+}
+
+fn act(socket: &Path, child: String, action: ChildAction) -> anyhow::Result<()> {
+    ok(ask(
+        socket,
+        &IpcRequest::Act {
+            child_id: child,
+            action,
+        },
+    )?)
+}
+
+fn internet(child: &mut ChildPolicy, id: &str, action: InternetCommand) -> anyhow::Result<String> {
+    let internet = &mut child.internet;
+    let (mode, text) = match action {
+        InternetCommand::On => (InternetMode::On, "on"),
+        InternetCommand::Off => (InternetMode::Off, "off"),
+        InternetCommand::Schedule => {
+            if internet.windows.is_empty() {
+                bail!("{id} has no internet windows: add one with `internet {id} window add …`");
+            }
+            (InternetMode::Schedule, "by the schedule")
+        }
+        InternetCommand::Window { action } => {
+            let message = change_windows(&mut internet.windows, &action, id, "Internet")?;
+            // windows mean a schedule; none means internet at any time
+            internet.mode = if internet.windows.is_empty() {
+                InternetMode::On
+            } else {
+                InternetMode::Schedule
+            };
+            return Ok(message);
+        }
+    };
+    internet.mode = mode;
+    Ok(format!("Internet of {id}: {text}"))
+}
+
+fn init(socket: &Path, timezone: Option<String>, locale: Option<String>) -> anyhow::Result<()> {
+    if let Some(policy) = get_policy(socket)? {
+        bail!(
+            "there is a policy already (version {}, {} children): see `familylinux policy show`",
+            policy.version,
+            policy.children.len()
+        );
+    }
+    let timezone = timezone
+        .or_else(system_timezone)
+        .unwrap_or_else(|| "UTC".into());
+    let locale = match locale {
+        Some(l) if LOCALES.contains(&l.as_str()) => l,
+        Some(l) => bail!("unknown language {l:?}: use one of {}", LOCALES.join(", ")),
+        None => std::env::var("LANG")
+            .ok()
+            .map(|lang| lang.chars().take(2).collect::<String>())
+            .filter(|l| LOCALES.contains(&l.as_str()))
+            .unwrap_or_else(|| "en".into()),
+    };
+    set_policy(socket, Policy::new(timezone.clone(), locale.clone()), None)?;
+    out!("Policy created (time zone {timezone}, language {locale}).");
+    out!("Next: sudo familylinux child add <name> --user <login>");
+    Ok(())
+}
+
+fn system_timezone() -> Option<String> {
+    if let Ok(text) = std::fs::read_to_string("/etc/timezone") {
+        let tz = text.trim();
+        if !tz.is_empty() {
+            return Some(tz.to_owned());
+        }
+    }
+    let target = std::fs::read_link("/etc/localtime").ok()?;
+    let target = target.to_string_lossy();
+    target.split_once("zoneinfo/").map(|(_, tz)| tz.to_owned())
+}
+
+fn child_command(socket: &Path, action: ChildCommand) -> anyhow::Result<()> {
+    match action {
+        ChildCommand::Add { id, users } => {
+            let mut uids = Vec::new();
+            let mut warnings = Vec::new();
+            for user in &users {
+                let account = accounts::by_name(user)
+                    .with_context(|| format!("there is no user {user:?} on this computer"))?;
+                if account.uid < 1000 {
+                    bail!(
+                        "{user} is a system account (uid {}), not a person",
+                        account.uid
+                    );
+                }
+                for admin in ["sudo", "wheel", "admin"] {
+                    if accounts::in_group(&account, admin) {
+                        warnings.push(format!(
+                            "warning: {user} is in the group {admin:?} and can turn FamilyLinux off; \
+                             remove it with `sudo gpasswd -d {user} {admin}`"
+                        ));
+                    }
+                }
+                uids.push(account.uid);
+            }
+            edit(socket, |p| {
+                if p.child(&id).is_some() {
+                    bail!("there is a child {id:?} already");
+                }
+                if let Some(other) = p
+                    .children
+                    .iter()
+                    .find(|c| c.uids.iter().any(|u| uids.contains(u)))
+                {
+                    bail!("that account belongs to {} already", other.child_id);
+                }
+                p.children.push(ChildPolicy::new(id.clone(), uids));
+                Ok(format!(
+                    "Added {id} ({}). Screen time: no limit yet (`familylinux time {id} 2h`); \
+                     internet: filtered (family DNS, SafeSearch).",
+                    users.join(", ")
+                ))
+            })?;
+            for w in warnings {
+                eprintln!("{w}");
+            }
+            Ok(())
+        }
+        ChildCommand::Remove { id } => edit(socket, |p| {
+            child_mut(p, &id)?;
+            p.children.retain(|c| c.child_id != id);
+            Ok(format!(
+                "Removed {id}: no limits for their accounts any more."
+            ))
+        }),
+        ChildCommand::List => {
+            let policy = get_policy(socket)?.context("there is no policy yet")?;
+            if policy.children.is_empty() {
+                out!("No children yet: sudo familylinux child add <name> --user <login>");
+            }
+            for c in &policy.children {
+                out!("{:<16} {}", c.child_id, logins(&c.uids));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn logins(uids: &[u32]) -> String {
+    uids.iter()
+        .map(|uid| accounts::by_uid(*uid).map_or_else(|| format!("uid {uid}"), |a| a.name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn policy_command(socket: &Path, action: PolicyCommand) -> anyhow::Result<()> {
+    match action {
+        PolicyCommand::Show { json } => {
+            let policy = get_policy(socket)?
+                .context("there is no policy yet: run `sudo familylinux init`")?;
+            if json {
+                out!("{}", policy.to_json());
+            } else {
+                print_policy(&policy);
+            }
+            Ok(())
+        }
+        PolicyCommand::Check { file, config } => {
+            let path = match file {
+                Some(file) => file,
+                None => AgentConfig::load_or_default(&config)?
+                    .0
+                    .policy_path()
+                    .context("the configuration names no policy file (the server sends it)")?,
+            };
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            let policy = Policy::from_json(&text)?;
+            out!(
+                "{}: valid (version {}, {} children)",
+                path.display(),
+                policy.version,
+                policy.children.len()
+            );
+            Ok(())
+        }
+        PolicyCommand::Edit => edit_in_editor(socket),
+    }
+}
+
+/// Opens the policy in the editor; applies it only when it is valid, else offers to edit again.
+fn edit_in_editor(socket: &Path) -> anyhow::Result<()> {
+    let policy =
+        get_policy(socket)?.context("there is no policy yet: run `sudo familylinux init`")?;
+    let base_version = Some(policy.version);
+    let original = policy.to_json();
+    let path = std::env::temp_dir().join(format!("familylinux-policy-{}.json", std::process::id()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut f| f.write_all(original.as_bytes()))
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    let result = edit_loop(socket, &path, &original, base_version);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+fn edit_loop(
+    socket: &Path,
+    path: &Path,
+    original: &str,
+    base_version: Option<u64>,
+) -> anyhow::Result<()> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "editor".into());
+    loop {
+        // through the shell, so that EDITOR may hold arguments ("code --wait")
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{editor} \"$1\""))
+            .arg("sh")
+            .arg(path)
+            .status()
+            .with_context(|| format!("cannot start the editor {editor:?}"))?;
+        anyhow::ensure!(status.success(), "the editor failed");
+        let text = std::fs::read_to_string(path)?;
+        if text.trim() == original.trim() {
+            out!("No changes.");
+            return Ok(());
+        }
+        match Policy::from_json(&text) {
+            Ok(edited) => {
+                set_policy(socket, edited, base_version)?;
+                out!("Policy saved and applied.");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                eprint!("Edit again? [Y/n] ");
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if answer.trim().eq_ignore_ascii_case("n") {
+                    bail!("not saved");
+                }
+            }
+        }
+    }
+}
+
+fn set_time(socket: &Path, child: &str, amount: &str, days: Option<&str>) -> anyhow::Result<()> {
+    let seconds = if amount == "unlimited" {
+        None
+    } else {
+        let s = duration::parse(amount).map_err(anyhow::Error::msg)?;
+        if !(0..=24 * 3600).contains(&s) {
+            bail!("the daily time is between 0 and 24 h");
+        }
+        Some(s as u32)
+    };
+    let days = days
+        .map(|d| DaySet::try_from(d.to_string()).map_err(anyhow::Error::msg))
+        .transpose()?;
+    edit(socket, |p| {
+        let quota = &mut child_mut(p, child)?.daily_quota;
+        match days {
+            None => {
+                quota.0.clear();
+                if let Some(s) = seconds {
+                    quota.0.insert("default".into(), Some(s));
+                }
+            }
+            Some(days) => {
+                for day in WEEK.into_iter().filter(|d| days.contains(*d)) {
+                    quota.0.insert(day_name(day).into(), seconds);
+                }
+            }
+        }
+        Ok(format!("Screen time of {child}: {}", describe_quota(quota)))
+    })
+}
+
+fn change_windows(
+    windows: &mut Vec<TimeWindow>,
+    action: &WindowCommand,
+    child: &str,
+    what: &str,
+) -> anyhow::Result<String> {
+    match action {
+        WindowCommand::Add { days, hours } => {
+            windows.push(TimeWindow::parse(days, hours).map_err(anyhow::Error::msg)?);
+            Ok(format!("{what} of {child}: {}", describe_windows(windows)))
+        }
+        WindowCommand::Clear => {
+            windows.clear();
+            Ok(format!("{what} of {child}: any time"))
+        }
+    }
+}
+
+fn limit_action(socket: &Path, child: &str, action: LimitActionArg) -> anyhow::Result<()> {
+    let action = match action {
+        LimitActionArg::Logout => LimitAction::Logout,
+        LimitActionArg::Lock => LimitAction::Lock,
+    };
+    edit(socket, |p| {
+        child_mut(p, child)?.limit_action = action;
+        Ok(match action {
+            LimitAction::Logout => format!("When the time is up, {child} is logged out."),
+            LimitAction::Lock => format!(
+                "When the time is up, the screen of {child} is locked (and {child} is logged out if \
+                 locking does not work)."
+            ),
+        })
+    })?;
+    if action == LimitAction::Lock
+        && let IpcResponse::Status(status) = ask(socket, &IpcRequest::Status)?
+        && let Some(c) = status.children.iter().find(|c| c.child_id == child)
+        && c.lock_works != Some(true)
+    {
+        eprintln!(
+            "note: locking was not confirmed on this computer yet; check it with \
+             `familylinux test-lock {child}` while {child} is logged in"
+        );
+    }
+    Ok(())
+}
+
+fn report(
+    socket: &Path,
+    child: Option<String>,
+    day: &str,
+    week: bool,
+    json: bool,
+) -> anyhow::Result<()> {
+    let today = Local::now().date_naive();
+    let last = match day {
+        "today" => today,
+        "yesterday" => today.pred_opt().unwrap_or(today),
+        other => NaiveDate::parse_from_str(other, "%Y-%m-%d").with_context(|| {
+            format!("invalid day {other:?}: use today, yesterday or YYYY-MM-DD")
+        })?,
+    };
+    let first = if week {
+        last - chrono::Days::new(6)
+    } else {
+        last
+    };
+    let request = IpcRequest::Report {
+        child_id: child,
+        from: first.format("%Y-%m-%d").to_string(),
+        to: last.format("%Y-%m-%d").to_string(),
+    };
+    let reports = match ask(socket, &request)? {
+        IpcResponse::Reports { reports } => reports,
+        other => return unexpected(other),
+    };
+    if json {
+        out!("{}", serde_json::to_string_pretty(&reports)?);
+    } else if week {
+        print_week(&reports);
+    } else {
+        for r in &reports {
+            print_day(r);
+        }
+    }
+    Ok(())
+}
+
+fn print_day(r: &DailyReport) {
+    let weekday = NaiveDate::parse_from_str(&r.day, "%Y-%m-%d")
+        .map(|d| format!("{} ", d.format("%A")))
+        .unwrap_or_default();
+    out!("{} — {weekday}{}", r.child_id, r.day);
+    let limit = match r.limit_seconds {
+        Some(l) => format!(" of {}", duration::format(l)),
+        None => String::new(),
+    };
+    let granted = if r.granted_seconds != 0 {
+        format!(" ({} granted)", duration::format_signed(r.granted_seconds))
+    } else {
+        String::new()
+    };
+    out!(
+        "  Screen time: {}{limit}{granted}",
+        duration::format(r.screen_seconds)
+    );
+    if !r.periods.is_empty() {
+        let periods: Vec<String> = r
+            .periods
+            .iter()
+            .map(|p| format!("{}–{}", p.from, p.to))
+            .collect();
+        out!("  When: {}", periods.join(", "));
+    }
+    if !r.apps.is_empty() {
+        out!("  Apps:");
+        for a in &r.apps {
+            out!(
+                "    {:<30} {:<13} {:>10}",
+                a.name,
+                a.category,
+                duration::format(a.seconds)
+            );
+        }
+    }
+    let visited: Vec<_> = r
+        .domains
+        .iter()
+        .filter(|d| d.blocked < d.queries)
+        .take(15)
+        .collect();
+    if !visited.is_empty() {
+        out!("  Websites (DNS queries):");
+        for d in visited {
+            out!("    {:<40} {:>6}", d.domain, d.queries - d.blocked);
+        }
+    }
+    let blocked: Vec<_> = r.domains.iter().filter(|d| d.blocked > 0).collect();
+    if !blocked.is_empty() {
+        out!("  Blocked:");
+        for d in blocked {
+            out!("    {:<40} {:>6}", d.domain, d.blocked);
+        }
+    }
+    if !r.events.is_empty() {
+        out!("  Events:");
+        for e in &r.events {
+            out!("    {}  {:<16} {}", e.time, e.kind, e.detail);
+        }
+    }
+    out!();
+}
+
+fn print_week(reports: &[DailyReport]) {
+    let mut child = "";
+    for r in reports {
+        if r.child_id != child {
+            child = &r.child_id;
+            out!("{child}");
+        }
+        let weekday = NaiveDate::parse_from_str(&r.day, "%Y-%m-%d")
+            .map(|d| d.format("%a").to_string())
+            .unwrap_or_default();
+        let limit = r.limit_seconds.map_or_else(
+            || "no limit".into(),
+            |l| format!("of {}", duration::format(l)),
+        );
+        let top = r
+            .apps
+            .first()
+            .map_or_else(String::new, |a| format!("  top: {}", a.name));
+        out!(
+            "  {weekday} {}  {:>12} {:<14}{top}",
+            r.day,
+            duration::format(r.screen_seconds),
+            limit
+        );
+    }
+}
+
+fn print_policy(p: &Policy) {
+    out!(
+        "Policy version {} (time zone {}, language {})",
+        p.version,
+        p.timezone,
+        p.locale
+    );
+    if p.children.is_empty() {
+        out!("No children yet: sudo familylinux child add <name> --user <login>");
+    }
+    for c in &p.children {
+        out!();
+        out!("{} ({})", c.child_id, logins(&c.uids));
+        out!("  Screen time:   {}", describe_quota(&c.daily_quota));
+        out!("  Allowed hours: {}", describe_windows(&c.windows));
+        let action = match c.limit_action {
+            LimitAction::Logout => format!("log out after {} s", c.grace_seconds),
+            LimitAction::Lock => "lock the screen".into(),
+        };
+        let warnings: Vec<String> = c
+            .warnings
+            .iter()
+            .map(|w| duration::format(u64::from(*w)))
+            .collect();
+        out!(
+            "  At the limit:  {action}; warnings {} before",
+            warnings.join(", ")
+        );
+        let internet = match c.internet.mode {
+            InternetMode::On => "on".to_owned(),
+            InternetMode::Off => "off".to_owned(),
+            InternetMode::Schedule => describe_windows(&c.internet.windows),
+        };
+        out!("  Internet:      {internet}");
+        let mut dns = format!(
+            "{:?} mode, upstream {}, SafeSearch {}",
+            c.dns.mode,
+            c.dns.upstream,
+            if c.dns.safe_search { "on" } else { "off" }
+        )
+        .to_lowercase();
+        if !c.dns.block.is_empty() {
+            dns.push_str(&format!("; blocked: {}", c.dns.block.join(", ")));
+        }
+        if !c.dns.allow.is_empty() {
+            dns.push_str(&format!("; allowed: {}", c.dns.allow.join(", ")));
+        }
+        out!("  DNS:           {dns}");
+        if !c.apps.is_empty() {
+            out!("  App rules:     {}", c.apps.len());
+        }
+        out!(
+            "  Agent down:    {}",
+            if c.fail_closed {
+                "no login"
+            } else {
+                "login allowed"
+            }
+        );
+    }
+}
+
+fn describe_quota(quota: &DailyQuota) -> String {
+    let amount = |v: Option<u32>| match v {
+        None => "no limit".to_owned(),
+        Some(0) => "no computer time".to_owned(),
+        Some(s) => duration::format(u64::from(s)),
+    };
+    if quota.0.is_empty() {
+        return "no limit".into();
+    }
+    // consecutive days with the same amount together
+    let mut parts: Vec<(Vec<Weekday>, Option<u32>)> = Vec::new();
+    for day in WEEK {
+        let value = quota.for_day(day);
+        match parts.last_mut() {
+            Some((days, v)) if *v == value => days.push(day),
+            _ => parts.push((vec![day], value)),
+        }
+    }
+    if let [(_, value)] = parts.as_slice() {
+        return match value {
+            Some(0) | None => amount(*value),
+            Some(_) => format!("{} a day", amount(*value)),
+        };
+    }
+    parts
+        .iter()
+        .map(|(days, v)| {
+            let range = match (days.first(), days.last()) {
+                (Some(a), Some(b)) if a != b => format!("{}-{}", day_name(*a), day_name(*b)),
+                (Some(a), _) => day_name(*a).to_owned(),
+                _ => String::new(),
+            };
+            format!("{range} {}", amount(*v))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn describe_windows(windows: &[TimeWindow]) -> String {
+    if windows.is_empty() {
+        return "any time".into();
+    }
+    windows
+        .iter()
+        .map(|w| format!("{} {}–{}", String::from(w.days), w.from, w.to))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The PAM check (`docs/spikes/pam.md`). pam_exec passes the PAM items in the environment and shows stdout
@@ -155,7 +968,7 @@ fn pam_check(socket: &Path, config: &Path) -> ExitCode {
         user: account.name.clone(),
         service: service.clone(),
     };
-    let verdict = match ask(socket, &request, Duration::from_secs(3)) {
+    let verdict = match ask_within(socket, &request, Duration::from_secs(3)) {
         Ok(IpcResponse::Login { allowed: true, .. }) => Verdict::Allow,
         Ok(IpcResponse::Login {
             allowed: false,
@@ -166,7 +979,7 @@ fn pam_check(socket: &Path, config: &Path) -> ExitCode {
     match verdict {
         Verdict::Allow => ExitCode::SUCCESS,
         Verdict::Deny(message) => {
-            println!("{message}");
+            out!("{message}");
             ExitCode::FAILURE
         }
     }
@@ -179,7 +992,7 @@ fn without_agent(config: &Path, account: &accounts::Account, service: &str) -> V
     }
     let policy = AgentConfig::load_or_default(config)
         .ok()
-        .and_then(|(config, _)| config.policy_file)
+        .and_then(|(config, _)| config.policy_path())
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| Policy::from_json(&text).ok());
     match policy {
@@ -187,7 +1000,7 @@ fn without_agent(config: &Path, account: &accounts::Account, service: &str) -> V
             Some(child) if child.fail_closed => Verdict::Deny(login::AGENT_DOWN.into()),
             Some(_) => {
                 let (day, time) = local_now();
-                login::decide(&policy, account.uid, service, day, time)
+                login::decide(&policy, account.uid, service, day, time, None)
             }
             None => Verdict::Allow,
         },
@@ -205,18 +1018,28 @@ fn print_status(report: &StatusReport) {
     let policy = report
         .policy_version
         .map(|v| format!("policy version {v}"))
-        .unwrap_or_else(|| "no policy".into());
-    println!(
+        .unwrap_or_else(|| "no policy (sudo familylinux init)".into());
+    out!(
         "FamilyLinux agent {}, {mode}, {policy}",
         report.agent_version
     );
     if report.children.is_empty() {
-        println!("No time limits for this account.");
+        out!("No time limits for this account.");
     }
     for child in &report.children {
-        let remaining = match child.remaining_seconds {
-            Some(s) => format!("{} left today", format_duration(s)),
-            None => "no limit today".into(),
+        let remaining = match (child.remaining_seconds, child.out_of_time.as_deref()) {
+            (_, Some("window")) => "outside the allowed hours".to_owned(),
+            (_, Some(_)) => "no time left today".to_owned(),
+            (Some(s), None) => format!("{} left", duration::format(s)),
+            (None, None) => "no limit today".into(),
+        };
+        let used = match child.limit_seconds {
+            Some(l) => format!(
+                "used {} of {}",
+                duration::format(child.used_seconds),
+                duration::format(l)
+            ),
+            None => format!("used {}", duration::format(child.used_seconds)),
         };
         let login = if child.logged_in {
             "logged in"
@@ -228,40 +1051,52 @@ fn print_status(report: &StatusReport) {
         } else {
             "internet off"
         };
-        println!("  {}: {remaining} ({login}, {internet})", child.child_id);
+        out!(
+            "  {}: {remaining} ({used}; {login}, {internet})",
+            child.child_id
+        );
     }
     if let Some(input) = &report.input {
         let idle = match input.idle_seconds {
-            Some(s) => format!("last activity {} ago", format_duration(s)),
+            Some(s) => format!("last activity {} ago", duration::format(s)),
             None => "no activity since the agent started".into(),
         };
         if input.access {
-            println!("Input: {} devices, {idle}", input.devices);
+            out!("Input: {} devices, {idle}", input.devices);
         } else {
-            println!("Input: the agent cannot read the input devices (it must run as root)");
+            out!("Input: the agent cannot read the input devices (it must run as root)");
         }
     }
     if !report.apps.is_empty() {
-        println!("Apps:");
+        out!("Apps:");
         for a in &report.apps {
-            println!(
+            out!(
                 "  uid {:<6} {:<28} {:<13} {} processes, running {}",
                 a.uid,
                 a.name,
                 a.category,
                 a.processes,
-                format_duration(a.running_seconds)
+                duration::format(a.running_seconds)
             );
         }
     }
     if !report.sessions.is_empty() {
-        println!("Sessions:");
-        println!(
+        out!("Sessions:");
+        out!(
             "  {:<6} {:>6} {:<12} {:<8} {:<16} {:<6} {:<6} {:<6} {:<6} {:<6}",
-            "ID", "UID", "USER", "TYPE", "CLASS", "SEAT", "ACTIVE", "LOCKED", "IDLE", "IN USE"
+            "ID",
+            "UID",
+            "USER",
+            "TYPE",
+            "CLASS",
+            "SEAT",
+            "ACTIVE",
+            "LOCKED",
+            "IDLE",
+            "IN USE"
         );
         for s in &report.sessions {
-            println!(
+            out!(
                 "  {:<6} {:>6} {:<12} {:<8} {:<16} {:<6} {:<6} {:<6} {:<6} {:<6}",
                 s.id,
                 s.uid,
@@ -282,23 +1117,62 @@ fn yes_no(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
 
-fn format_duration(seconds: u64) -> String {
-    let (h, m) = (seconds / 3600, seconds % 3600 / 60);
-    match (h, m) {
-        (0, 0) => format!("{seconds} s"),
-        (0, m) => format!("{m} min"),
-        (h, m) => format!("{h} h {m} min"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::format_duration;
+    use super::*;
+
+    fn quota(pairs: &[(&str, Option<u32>)]) -> DailyQuota {
+        DailyQuota(pairs.iter().map(|(k, v)| ((*k).to_string(), *v)).collect())
+    }
 
     #[test]
-    fn durations() {
-        assert_eq!(format_duration(45), "45 s");
-        assert_eq!(format_duration(300), "5 min");
-        assert_eq!(format_duration(5400), "1 h 30 min");
+    fn quota_descriptions() {
+        assert_eq!(describe_quota(&quota(&[])), "no limit");
+        assert_eq!(
+            describe_quota(&quota(&[("default", Some(7200))])),
+            "2 h a day"
+        );
+        assert_eq!(
+            describe_quota(&quota(&[
+                ("default", Some(7200)),
+                ("sat", Some(10800)),
+                ("sun", Some(10800))
+            ])),
+            "mon-fri 2 h, sat-sun 3 h"
+        );
+        assert_eq!(
+            describe_quota(&quota(&[("default", Some(3600)), ("wed", None)])),
+            "mon-tue 1 h, wed no limit, thu-sun 1 h"
+        );
+    }
+
+    #[test]
+    fn the_command_line_parses() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("familylinux").chain(args.iter().copied()))
+        };
+        assert!(parse(&["window", "anna", "add", "mon-fri", "14:00-20:00"]).is_ok());
+        assert!(parse(&["internet", "anna", "off"]).is_ok());
+        assert!(
+            parse(&[
+                "internet",
+                "anna",
+                "window",
+                "add",
+                "mon-sun",
+                "07:00-20:30"
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["grant", "anna", "-15m"]).is_ok());
+        assert!(parse(&["time", "anna", "3h", "--days", "sat-sun"]).is_ok());
+        assert!(parse(&["child", "add", "anna", "--user", "anna", "--user", "anna2"]).is_ok());
+        assert!(
+            parse(&["child", "add", "anna"]).is_err(),
+            "--user is required"
+        );
+        assert!(parse(&["report", "--week"]).is_ok());
     }
 }

@@ -5,7 +5,8 @@
 # and takes its policy from policy_file.
 #server_url = "https://familylinux.org"
 
-# Standalone mode: the policy as JSON (see /usr/share/doc/familylinux-agent/examples/policy.json).
+# Standalone mode: the policy as JSON. Without a server it is /etc/familylinux/policy.json, created by
+# "sudo familylinux init" and changed with the familylinux command (see "familylinux --help").
 #policy_file = "/etc/familylinux/policy.json"
 
 # Log filter; logs go to the journal: journalctl -u familylinux-agent
