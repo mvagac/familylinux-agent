@@ -8,7 +8,9 @@ use std::time::Instant;
 use anyhow::Context;
 use familylinux_common::VERSION;
 use familylinux_common::config::AgentConfig;
-use familylinux_common::ipc::{AppStatus, ChildStatus, InputStatus, SessionStatus, StatusReport};
+use familylinux_common::ipc::{
+    AppLimitStatus, AppStatus, ChildStatus, InputStatus, SessionStatus, StatusReport,
+};
 use familylinux_common::policy::Policy;
 use tokio::sync::{mpsc, watch};
 
@@ -152,6 +154,19 @@ impl AgentState {
                             used_seconds: balance.map_or(0, |b| b.used),
                             limit_seconds: balance.and_then(|b| b.limit),
                             out_of_time: balance.and_then(|b| b.out_of_time()).map(str::to_owned),
+                            app_limits: balance
+                                .map(|b| {
+                                    b.rules
+                                        .iter()
+                                        .map(|r| AppLimitStatus {
+                                            rule: r.matcher.to_string(),
+                                            blocked: r.blocked,
+                                            used_seconds: r.used,
+                                            limit_seconds: r.limit,
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
                             lock_works: self
                                 .store
                                 .get(&lock_test_key(&c.child_id))

@@ -331,6 +331,37 @@ pub enum AppMatch {
     Category(String),
 }
 
+/// The categories the agent gives apps (from the catalog and the `.desktop` files).
+pub const CATEGORIES: &[&str] = &[
+    "game",
+    "browser",
+    "education",
+    "communication",
+    "media",
+    "productivity",
+    "system",
+    "other",
+];
+
+impl AppMatch {
+    /// Whether an app with this id and category falls under the rule.
+    pub fn matches(&self, id: &str, category: &str) -> bool {
+        match self {
+            AppMatch::App(app) => app == id,
+            AppMatch::Category(c) => c == category,
+        }
+    }
+}
+
+impl fmt::Display for AppMatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AppMatch::App(id) => write!(f, "app:{id}"),
+            AppMatch::Category(c) => write!(f, "category:{c}"),
+        }
+    }
+}
+
 impl TryFrom<String> for AppMatch {
     type Error = String;
 
@@ -550,6 +581,22 @@ impl Policy {
                     child.child_id
                 ));
             }
+            let mut rules = HashSet::new();
+            for rule in &child.apps {
+                if rule.matcher == AppMatch::Category("system".into()) {
+                    problems.push(format!(
+                        "child {}: category:system cannot be blocked or limited (it holds parts of the desktop); \
+                         use app:<id> for single apps",
+                        child.child_id
+                    ));
+                }
+                if !rules.insert(rule.matcher.to_string()) {
+                    problems.push(format!(
+                        "child {}: the app rule {} is listed twice",
+                        child.child_id, rule.matcher
+                    ));
+                }
+            }
             if let Err(e) = child.dns.upstream() {
                 problems.push(format!("child {}: {e}", child.child_id));
             }
@@ -744,6 +791,18 @@ mod tests {
         assert!(TimeWindow::parse("mon", "20:00-08:00").is_err());
         assert!(TimeWindow::parse("mon", "20:00").is_err());
         assert!(TimeWindow::parse("monday", "08:00-09:00").is_err());
+    }
+
+    #[test]
+    fn app_rules_match() {
+        let game = AppMatch::try_from("category:game".to_string()).expect("valid");
+        assert!(game.matches("minecraft", "game"));
+        assert!(!game.matches("firefox", "browser"));
+        let firefox = AppMatch::try_from("app:desktop:firefox".to_string()).expect("valid");
+        assert!(firefox.matches("desktop:firefox", "browser"));
+        assert!(!firefox.matches("desktop:firefox-esr", "browser"));
+        assert_eq!(firefox.to_string(), "app:desktop:firefox");
+        assert!(AppMatch::try_from("firefox".to_string()).is_err());
     }
 
     #[test]

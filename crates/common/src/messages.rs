@@ -27,6 +27,12 @@ pub enum Message<'a> {
     NoTimeLeft,
     /// Login refused: the agent does not answer and the policy says fail closed.
     AgentDown,
+    /// An app the parent blocked was closed.
+    AppBlocked(&'a str),
+    /// An app was closed: its daily time is used up.
+    AppTimeUp(&'a str),
+    /// Warning: this many minutes left today for the app (or its category).
+    AppMinutesLeft(&'a str, u64),
 }
 
 /// The language to use for a locale like `sk`, `sk_SK.UTF-8` or `de-AT`.
@@ -119,6 +125,24 @@ impl Message<'_> {
             (AgentDown, _) => {
                 "FamilyLinux cannot check your computer time right now. Ask a parent.".into()
             }
+
+            (AppBlocked(a), "sk") => format!("Aplikácia {a} nie je povolená"),
+            (AppBlocked(a), "de") => format!("{a} ist nicht erlaubt"),
+            (AppBlocked(a), "es") => format!("{a} no está permitido"),
+            (AppBlocked(a), "fr") => format!("{a} n'est pas autorisé"),
+            (AppBlocked(a), _) => format!("{a} is not allowed"),
+
+            (AppTimeUp(a), "sk") => format!("Dnešný čas pre aplikáciu {a} sa minul"),
+            (AppTimeUp(a), "de") => format!("Die Zeit für {a} ist für heute aufgebraucht"),
+            (AppTimeUp(a), "es") => format!("Hoy ya no queda tiempo para {a}"),
+            (AppTimeUp(a), "fr") => format!("Plus de temps pour {a} aujourd'hui"),
+            (AppTimeUp(a), _) => format!("No more time for {a} today"),
+
+            (AppMinutesLeft(a, n), "sk") => format!("{a}: dnes zostáva {n} min"),
+            (AppMinutesLeft(a, n), "de") => format!("{a}: heute noch {n} Min."),
+            (AppMinutesLeft(a, n), "es") => format!("{a}: tiempo restante hoy: {n} min"),
+            (AppMinutesLeft(a, n), "fr") => format!("{a} : encore {n} min aujourd'hui"),
+            (AppMinutesLeft(a, n), _) => format!("{a}: {n} min left today"),
         }
     }
 }
@@ -140,6 +164,9 @@ mod tests {
             NoTimeToday,
             NoTimeLeft,
             AgentDown,
+            AppBlocked("Roblox"),
+            AppTimeUp("Minecraft"),
+            AppMinutesLeft("Minecraft", 5),
         ]
     }
 

@@ -16,8 +16,8 @@ use familylinux_common::ipc::{self, ChildAction, IpcRequest, IpcResponse, Status
 use familylinux_common::login::{self, Verdict};
 use familylinux_common::messages::{LOCALES, Message};
 use familylinux_common::policy::{
-    ChildPolicy, DailyQuota, DaySet, InternetMode, LimitAction, Policy, TimeWindow, day_name,
-    local_now,
+    AppMatch, AppRule, CATEGORIES, ChildPolicy, DailyQuota, DaySet, InternetMode, LimitAction,
+    Policy, TimeWindow, day_name, local_now,
 };
 use familylinux_common::report::DailyReport;
 use familylinux_common::{CHILD_GROUP, accounts, duration, paths};
@@ -135,6 +135,11 @@ enum Command {
     },
     /// Check whether locking works on this computer: locks the child's screen (the child must be logged in).
     TestLock { child: String },
+    /// App rules: `app block anna app:roblox`, `app limit anna category:game 1h`, `app list`.
+    App {
+        #[command(subcommand)]
+        action: AppCommand,
+    },
     /// Internet: `internet anna off`, `internet anna on`, `internet anna window add mon-sun 07:00-20:30`.
     Internet {
         child: String,
@@ -189,6 +194,26 @@ enum PolicyCommand {
     },
     /// Edit the policy as JSON in $EDITOR; it is applied only if it is valid.
     Edit,
+}
+
+#[derive(Subcommand)]
+enum AppCommand {
+    /// Close the app (or every app of a category) whenever the child starts it.
+    Block {
+        child: String,
+        /// `app:<id>` (ids: `familylinux app list`) or `category:<name>` (game, browser, …).
+        rule: String,
+    },
+    /// Allow the app again (a daily time set with `limit` stays).
+    Unblock { child: String, rule: String },
+    /// Daily time for an app or a category: `app limit anna category:game 1h`, or `unlimited`.
+    Limit {
+        child: String,
+        rule: String,
+        amount: String,
+    },
+    /// The app rules of each child and the apps seen in the last 7 days (with their ids).
+    List,
 }
 
 #[derive(Subcommand)]
@@ -298,6 +323,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             );
             ok(ask(socket, &IpcRequest::TestLock { child_id: child })?)?;
         }
+        Command::App { action } => app_command(socket, action)?,
         Command::Internet { child, action } => {
             edit(socket, |p| internet(child_mut(p, &child)?, &child, action))?
         }
@@ -433,6 +459,164 @@ fn internet(child: &mut ChildPolicy, id: &str, action: InternetCommand) -> anyho
     };
     internet.mode = mode;
     Ok(format!("Internet of {id}: {text}"))
+}
+
+/// Parses `app:<id>` or `category:<name>`, with a hint for the usual mistakes.
+fn app_rule(text: &str) -> anyhow::Result<AppMatch> {
+    let matcher = AppMatch::try_from(text.to_string()).map_err(|_| {
+        anyhow::anyhow!(
+            "{text:?}: write app:<id> (see `familylinux app list`) or category:<name> ({})",
+            CATEGORIES.join(", ")
+        )
+    })?;
+    if let AppMatch::Category(c) = &matcher
+        && !CATEGORIES.contains(&c.as_str())
+    {
+        bail!(
+            "unknown category {c:?}: use one of {}",
+            CATEGORIES.join(", ")
+        );
+    }
+    if matcher == AppMatch::Category("system".into()) {
+        bail!(
+            "category:system holds parts of the desktop and cannot be blocked or limited; \
+             use app:<id> for single apps (see `familylinux app list`)"
+        );
+    }
+    Ok(matcher)
+}
+
+fn app_command(socket: &Path, action: AppCommand) -> anyhow::Result<()> {
+    match action {
+        AppCommand::Block { child, rule } => {
+            let matcher = app_rule(&rule)?;
+            edit(socket, |p| {
+                let c = child_mut(p, &child)?;
+                match c.apps.iter_mut().find(|r| r.matcher == matcher) {
+                    Some(r) => r.blocked = true,
+                    None => c.apps.push(AppRule {
+                        matcher: matcher.clone(),
+                        daily_quota: None,
+                        blocked: true,
+                    }),
+                }
+                Ok(format!("{matcher} is blocked for {child}"))
+            })
+        }
+        AppCommand::Unblock { child, rule } => {
+            let matcher = app_rule(&rule)?;
+            edit(socket, |p| {
+                let c = child_mut(p, &child)?;
+                let Some(r) = c
+                    .apps
+                    .iter_mut()
+                    .find(|r| r.matcher == matcher && r.blocked)
+                else {
+                    bail!("{matcher} is not blocked for {child}");
+                };
+                r.blocked = false;
+                c.apps.retain(|r| r.blocked || r.daily_quota.is_some());
+                Ok(format!("{matcher} is allowed for {child} again"))
+            })
+        }
+        AppCommand::Limit {
+            child,
+            rule,
+            amount,
+        } => {
+            let matcher = app_rule(&rule)?;
+            let quota = if amount == "unlimited" {
+                None
+            } else {
+                let s = duration::parse(&amount).map_err(anyhow::Error::msg)?;
+                if !(0..=24 * 3600).contains(&s) {
+                    bail!("the daily time is between 0 and 24 h");
+                }
+                Some(s as u32)
+            };
+            edit(socket, |p| {
+                let c = child_mut(p, &child)?;
+                match c.apps.iter_mut().find(|r| r.matcher == matcher) {
+                    Some(r) => r.daily_quota = quota,
+                    None if quota.is_some() => c.apps.push(AppRule {
+                        matcher: matcher.clone(),
+                        daily_quota: quota,
+                        blocked: false,
+                    }),
+                    None => {}
+                }
+                c.apps.retain(|r| r.blocked || r.daily_quota.is_some());
+                Ok(match quota {
+                    Some(s) => format!(
+                        "{matcher} for {child}: {} a day",
+                        duration::format(u64::from(s))
+                    ),
+                    None => format!("{matcher} for {child}: no daily limit"),
+                })
+            })
+        }
+        AppCommand::List => {
+            let policy = get_policy(socket)?
+                .context("there is no policy yet: run `sudo familylinux init`")?;
+            for c in &policy.children {
+                out!("{} ({})", c.child_id, logins(&c.uids));
+                if c.apps.is_empty() {
+                    out!("  no app rules");
+                }
+                for r in &c.apps {
+                    out!("  {:<40} {}", r.matcher.to_string(), describe_rule(r));
+                }
+            }
+            let today = Local::now().date_naive();
+            let request = IpcRequest::Report {
+                child_id: None,
+                from: (today - chrono::Days::new(6))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+                to: today.format("%Y-%m-%d").to_string(),
+            };
+            let reports = match ask(socket, &request)? {
+                IpcResponse::Reports { reports } => reports,
+                IpcResponse::Error { .. } => Vec::new(),
+                other => return unexpected(other),
+            };
+            // id → (name, category, seconds in the week)
+            let mut seen: std::collections::BTreeMap<String, (String, String, u64)> =
+                std::collections::BTreeMap::new();
+            for a in reports.iter().flat_map(|r| &r.apps) {
+                let entry = seen
+                    .entry(a.id.clone())
+                    .or_insert_with(|| (a.name.clone(), a.category.clone(), 0));
+                entry.2 += a.seconds;
+            }
+            out!();
+            if seen.is_empty() {
+                out!("No apps seen in the last 7 days.");
+                return Ok(());
+            }
+            out!("Apps seen in the last 7 days (use the id with app:<id>):");
+            let mut seen: Vec<_> = seen.into_iter().collect();
+            seen.sort_by_key(|e| std::cmp::Reverse(e.1.2));
+            for (id, (name, category, seconds)) in seen {
+                out!(
+                    "  {:<40} {:<28} {:<13} {:>10}",
+                    id,
+                    name,
+                    category,
+                    duration::format(seconds)
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn describe_rule(rule: &AppRule) -> String {
+    match (rule.blocked, rule.daily_quota) {
+        (true, _) => "blocked".into(),
+        (false, Some(s)) => format!("{} a day", duration::format(u64::from(s))),
+        (false, None) => "no limit".into(),
+    }
 }
 
 fn init(socket: &Path, timezone: Option<String>, locale: Option<String>) -> anyhow::Result<()> {
@@ -789,6 +973,15 @@ fn print_day(r: &DailyReport) {
             .collect();
         out!("  When: {}", periods.join(", "));
     }
+    if !r.app_limits.is_empty() {
+        out!("  App limits:");
+        for l in &r.app_limits {
+            let limit = l
+                .limit_seconds
+                .map_or_else(String::new, |s| format!(" of {}", duration::format(s)));
+            out!("    {:<30} {}{limit}", l.rule, duration::format(l.seconds));
+        }
+    }
     if !r.apps.is_empty() {
         out!("  Apps:");
         for a in &r.apps {
@@ -1076,6 +1269,19 @@ fn print_status(report: &StatusReport) {
             "  {}: {remaining} ({used}; {login}, {internet})",
             child.child_id
         );
+        for l in &child.app_limits {
+            let text = match (l.blocked, l.limit_seconds) {
+                (true, _) => "blocked".to_owned(),
+                (false, Some(limit)) => format!(
+                    "{} left (used {} of {})",
+                    duration::format(limit.saturating_sub(l.used_seconds)),
+                    duration::format(l.used_seconds),
+                    duration::format(limit)
+                ),
+                (false, None) => "no limit".to_owned(),
+            };
+            out!("    {}: {text}", l.rule);
+        }
     }
     if let Some(input) = &report.input {
         let idle = match input.idle_seconds {
@@ -1147,6 +1353,15 @@ mod tests {
     }
 
     #[test]
+    fn app_rules_are_checked() {
+        assert!(app_rule("category:game").is_ok());
+        assert!(app_rule("app:desktop:firefox").is_ok());
+        assert!(app_rule("category:games").is_err());
+        assert!(app_rule("category:system").is_err());
+        assert!(app_rule("roblox").is_err());
+    }
+
+    #[test]
     fn quota_descriptions() {
         assert_eq!(describe_quota(&quota(&[])), "no limit");
         assert_eq!(
@@ -1196,5 +1411,8 @@ mod tests {
         );
         assert!(parse(&["report", "--week"]).is_ok());
         assert!(parse(&["language", "sk"]).is_ok());
+        assert!(parse(&["app", "block", "anna", "app:roblox"]).is_ok());
+        assert!(parse(&["app", "limit", "anna", "category:game", "1h"]).is_ok());
+        assert!(parse(&["app", "list"]).is_ok());
     }
 }

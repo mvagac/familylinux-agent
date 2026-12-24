@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local, Timelike};
-use familylinux_common::policy::ChildPolicy;
+use familylinux_common::policy::{AppMatch, ChildPolicy};
 use tracing::{debug, info, warn};
 
 use crate::state::{AgentState, Shutdown};
@@ -48,6 +48,48 @@ pub struct Balance {
     pub window_left: Option<u64>,
     /// Whether the last second counted.
     pub counting: bool,
+    /// The child's app rules today, in the policy's order.
+    pub rules: Vec<RuleBalance>,
+}
+
+/// One app rule today. Time counts against it during counted screen time while any app it matches runs (once,
+/// however many of them run).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleBalance {
+    pub matcher: AppMatch,
+    pub blocked: bool,
+    /// Seconds counted today.
+    pub used: u64,
+    /// The rule's daily time (`None`: no limit). Grants do not add to it.
+    pub limit: Option<u64>,
+    /// `limit - used`.
+    pub left: Option<u64>,
+}
+
+impl RuleBalance {
+    /// The app may not run now: blocked, or its time is used up.
+    pub fn closed(&self) -> bool {
+        self.blocked || self.left == Some(0)
+    }
+}
+
+/// The child's app rules with the time counted against each (`rule_ms`: by the rule's text).
+pub fn rule_balances(child: &ChildPolicy, rule_ms: &HashMap<String, u64>) -> Vec<RuleBalance> {
+    child
+        .apps
+        .iter()
+        .map(|rule| {
+            let used = rule_ms.get(&rule.matcher.to_string()).copied().unwrap_or(0) / 1000;
+            let limit = rule.daily_quota.map(u64::from);
+            RuleBalance {
+                matcher: rule.matcher.clone(),
+                blocked: rule.blocked,
+                used,
+                limit,
+                left: limit.map(|l| l.saturating_sub(used)),
+            }
+        })
+        .collect()
 }
 
 impl Balance {
@@ -96,6 +138,7 @@ pub fn balance(
         quota_left: limit.map(|l| l.saturating_sub(used)),
         window_left: child.window_left(weekday, second_of_day),
         counting,
+        rules: Vec::new(),
     }
 }
 
@@ -103,6 +146,8 @@ struct Ledger {
     day: String,
     used_ms: u64,
     granted: i64,
+    /// Time per app rule (by the rule's text).
+    rule_ms: HashMap<String, u64>,
 }
 
 pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Result<()> {
@@ -177,6 +222,7 @@ impl Accountant {
                     day: String::new(),
                     used_ms: 0,
                     granted: 0,
+                    rule_ms: HashMap::new(),
                 });
             if ledger.day != day {
                 *ledger = load(state, &child.child_id, &day, &self.batch);
@@ -232,19 +278,33 @@ impl Accountant {
                         .or_insert_with(|| (app.name.clone(), app.category.clone(), 0));
                     entry.2 += ms;
                 }
+                for rule in &child.apps {
+                    if rule.daily_quota.is_some()
+                        && child_apps
+                            .iter()
+                            .any(|a| rule.matcher.matches(&a.id, &a.category))
+                    {
+                        let key = rule.matcher.to_string();
+                        *ledger.rule_ms.entry(key.clone()).or_default() += ms;
+                        *self
+                            .batch
+                            .rules
+                            .entry((child.child_id.clone(), day.clone(), key))
+                            .or_default() += ms;
+                    }
+                }
             }
-            balances.insert(
-                child.child_id.clone(),
-                balance(
-                    child,
-                    &day,
-                    weekday,
-                    second,
-                    ledger.used_ms,
-                    ledger.granted,
-                    counting,
-                ),
+            let mut b = balance(
+                child,
+                &day,
+                weekday,
+                second,
+                ledger.used_ms,
+                ledger.granted,
+                counting,
             );
+            b.rules = rule_balances(child, &ledger.rule_ms);
+            balances.insert(child.child_id.clone(), b);
         }
         self.ledgers.retain(|id, _| balances.contains_key(id));
         state.balances.send_if_modified(|b| {
@@ -289,10 +349,20 @@ fn load(state: &AgentState, child: &str, day: &str, batch: &UsageBatch) -> Ledge
             "screen time so far today"
         );
     }
+    let mut rule_ms = state.store.rule_used_ms(child, day).unwrap_or_else(|e| {
+        warn!("cannot read app time: {e}");
+        HashMap::new()
+    });
+    for ((c, d, rule), ms) in &batch.rules {
+        if c == child && d == day {
+            *rule_ms.entry(rule.clone()).or_default() += ms;
+        }
+    }
     Ledger {
         day: day.to_owned(),
         used_ms: saved + pending,
         granted,
+        rule_ms,
     }
 }
 
@@ -328,6 +398,32 @@ mod tests {
         let b = balance(&child(), "d", Weekday::Mon, 0, 0, -7200, true);
         assert_eq!(b.limit, Some(0));
         assert_eq!(b.remaining(), Some(0));
+    }
+
+    #[test]
+    fn app_rules() {
+        use familylinux_common::policy::AppRule;
+        let mut c = child();
+        c.apps = vec![
+            AppRule {
+                matcher: AppMatch::try_from("category:game".to_string()).expect("valid"),
+                daily_quota: Some(3600),
+                blocked: false,
+            },
+            AppRule {
+                matcher: AppMatch::try_from("app:roblox".to_string()).expect("valid"),
+                daily_quota: None,
+                blocked: true,
+            },
+        ];
+        let used: HashMap<String, u64> = [("category:game".to_string(), 3_000_000)].into();
+        let rules = rule_balances(&c, &used);
+        assert_eq!(rules[0].used, 3000);
+        assert_eq!(rules[0].left, Some(600));
+        assert!(!rules[0].closed());
+        assert!(rules[1].closed());
+        let used: HashMap<String, u64> = [("category:game".to_string(), 3_700_000)].into();
+        assert!(rule_balances(&c, &used)[0].closed());
     }
 
     #[test]

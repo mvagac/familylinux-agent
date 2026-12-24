@@ -18,6 +18,9 @@ pub struct DailyReport {
     /// Apps by time, longest first. Time is counted for every app running during screen time, so the sum
     /// can be more than the screen time.
     pub apps: Vec<AppUsage>,
+    /// Apps and categories with a daily time: how much was used.
+    #[serde(default)]
+    pub app_limits: Vec<AppLimitUsage>,
     /// Domains by number of queries, most first (subdomains joined into their site).
     pub domains: Vec<DomainUsage>,
     /// Warnings, locks, logouts, refused logins, grants.
@@ -36,6 +39,15 @@ pub struct AppUsage {
     pub name: String,
     pub category: String,
     pub seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLimitUsage {
+    /// `app:<id>` or `category:<name>`.
+    pub rule: String,
+    pub seconds: u64,
+    /// The daily time in today's policy.
+    pub limit_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

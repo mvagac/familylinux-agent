@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
-use familylinux_common::report::{AppUsage, DailyReport, DomainUsage, EventEntry, Period};
+use familylinux_common::report::{
+    AppLimitUsage, AppUsage, DailyReport, DomainUsage, EventEntry, Period,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -43,6 +45,9 @@ CREATE TABLE IF NOT EXISTS dns_day (
     child_id TEXT NOT NULL, day TEXT NOT NULL, domain TEXT NOT NULL,
     queries INTEGER NOT NULL, blocked INTEGER NOT NULL,
     PRIMARY KEY (child_id, day, domain));
+CREATE TABLE IF NOT EXISTS rule_day (
+    child_id TEXT NOT NULL, day TEXT NOT NULL, rule TEXT NOT NULL, ms INTEGER NOT NULL,
+    PRIMARY KEY (child_id, day, rule));
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 PRAGMA user_version = 1;
 ";
@@ -58,11 +63,13 @@ pub struct UsageBatch {
     pub minutes: HashMap<(String, String, u32), u64>,
     /// (child, day, app id) → (name, category, milliseconds).
     pub apps: HashMap<(String, String, String), (String, String, u64)>,
+    /// (child, day, app rule) → milliseconds counted against the rule's daily time.
+    pub rules: HashMap<(String, String, String), u64>,
 }
 
 impl UsageBatch {
     pub fn is_empty(&self) -> bool {
-        self.minutes.is_empty() && self.apps.is_empty()
+        self.minutes.is_empty() && self.apps.is_empty() && self.rules.is_empty()
     }
 }
 
@@ -131,7 +138,28 @@ impl Store {
                 params![child, day, app, name, category, *ms as i64],
             )?;
         }
+        for ((child, day, rule), ms) in &batch.rules {
+            tx.execute(
+                "INSERT INTO rule_day (child_id, day, rule, ms) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (child_id, day, rule) DO UPDATE SET ms = ms + excluded.ms",
+                params![child, day, rule, *ms as i64],
+            )?;
+        }
         tx.commit()
+    }
+
+    /// Time counted per app rule on a day, in milliseconds.
+    pub fn rule_used_ms(&self, child: &str, day: &str) -> rusqlite::Result<HashMap<String, u64>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT rule, ms FROM rule_day WHERE child_id = ?1 AND day = ?2")?;
+        stmt.query_map(params![child, day], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?.max(0) as u64,
+            ))
+        })?
+        .collect()
     }
 
     /// Screen time counted on a day, in milliseconds.
@@ -285,6 +313,19 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        let app_limits = {
+            let mut stmt = conn.prepare(
+                "SELECT rule, ms FROM rule_day WHERE child_id = ?1 AND day = ?2 ORDER BY rule",
+            )?;
+            stmt.query_map(params![child, day], |row| {
+                Ok(AppLimitUsage {
+                    rule: row.get(0)?,
+                    seconds: (row.get::<_, i64>(1)?.max(0) as u64) / 1000,
+                    limit_seconds: None,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
         let granted_seconds: i64 = conn.query_row(
             "SELECT COALESCE(SUM(seconds), 0) FROM grant_log WHERE child_id = ?1 AND day = ?2",
             params![child, day],
@@ -298,6 +339,7 @@ impl Store {
             granted_seconds,
             periods: periods(&minutes),
             apps,
+            app_limits,
             domains,
             events,
         })
@@ -310,6 +352,7 @@ impl Store {
         for table in [
             "usage_minute",
             "app_day",
+            "rule_day",
             "grant_log",
             "event_log",
             "dns_day",
@@ -433,8 +476,15 @@ mod tests {
             ("c1".into(), day.clone(), "minecraft".into()),
             ("Minecraft".into(), "game".into(), 90_000),
         );
+        batch
+            .rules
+            .insert(("c1".into(), day.clone(), "category:game".into()), 60_000);
         store.add_usage(&batch).expect("saved");
         store.add_usage(&batch).expect("saved again: adds up");
+        assert_eq!(
+            store.rule_used_ms("c1", &day).expect("rules")["category:game"],
+            120_000
+        );
         assert_eq!(store.used_ms("c1", &day).expect("sum"), 240_000);
         assert_eq!(store.used_ms("c2", &day).expect("sum"), 0);
 
@@ -465,11 +515,15 @@ mod tests {
             ]
         );
         assert_eq!(report.apps[0].seconds, 180);
+        assert_eq!(report.app_limits[0].seconds, 120);
         assert_eq!(report.domains[0].domain, "youtube.com");
         assert_eq!(report.domains[0].queries, 10);
         assert_eq!(report.domains[1].blocked, 4);
 
-        assert_eq!(store.prune("2026-12-25").expect("pruned"), 4 + 1 + 2 + 2);
+        assert_eq!(
+            store.prune("2026-12-25").expect("pruned"),
+            4 + 1 + 1 + 2 + 2
+        );
         assert_eq!(store.used_ms("c1", &day).expect("sum"), 0);
     }
 

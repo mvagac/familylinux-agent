@@ -156,12 +156,25 @@ pub struct ChildStatus {
     /// Why the child is out of time: `quota` or `window`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_time: Option<String>,
+    /// Apps with a daily time today (and blocked apps).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_limits: Vec<AppLimitStatus>,
     /// The result of the last `test-lock` (`None`: never tested).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_works: Option<bool>,
     /// Whether the child may use the internet now.
     #[serde(default = "yes")]
     pub internet: bool,
+}
+
+/// One app rule of a child today.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLimitStatus {
+    /// `app:<id>` or `category:<name>`.
+    pub rule: String,
+    pub blocked: bool,
+    pub used_seconds: u64,
+    pub limit_seconds: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -211,6 +224,7 @@ mod tests {
                 limit_seconds: Some(4200),
                 out_of_time: None,
                 lock_works: Some(true),
+                app_limits: vec![],
                 internet: true,
             }],
             sessions: vec![],

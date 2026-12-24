@@ -23,9 +23,10 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, info, warn};
 use zbus::Connection;
 
-use crate::accounting::Balance;
+use crate::accounting::{Balance, RuleBalance};
 use crate::logind::ManagerProxy;
 use crate::notifier::{Notice, Notifier, Urgency};
+use crate::processes::RunningApp;
 use crate::sessions::SessionSnapshot;
 use crate::state::{AgentState, Shutdown, lock_test_key};
 
@@ -33,6 +34,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// How long a lock may take before it counts as not working.
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const DBUS_TIMEOUT: Duration = Duration::from_secs(5);
+/// A closed app is announced (notification, event) at most this often, however often the child starts it.
+const APP_NOTICE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// A request from the socket, answered with a message for the CLI.
 pub struct Command {
@@ -58,6 +61,12 @@ pub enum Action {
     Terminate {
         uid: u32,
     },
+    /// Close an app: SIGKILL its processes (each checked to still belong to `uid`).
+    KillApp {
+        uid: u32,
+        app: String,
+        pids: Vec<u32>,
+    },
     KillLeftovers {
         uid: u32,
     },
@@ -78,6 +87,10 @@ pub struct ChildState {
     /// Sessions already ended while out of time. They may stay listed (`closing`, or not yet) for a while after
     /// the logout; only a session not in here is a new login to end.
     ended: BTreeSet<String>,
+    /// When each closed app was last announced.
+    app_notified: HashMap<String, Instant>,
+    /// Warning thresholds already shown per app rule.
+    rule_warned: HashMap<String, BTreeSet<u32>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +249,101 @@ pub fn plan(
     actions
 }
 
+/// Closes the apps the child may not use now (blocked, or their daily time used up) and warns before an app's
+/// time runs out. `running`: the child's apps with the uid they run as. Call after [`plan`] (which starts a new
+/// day).
+pub fn plan_apps(
+    child: &ChildPolicy,
+    locale: &str,
+    balance: &Balance,
+    running: &[(u32, &RunningApp)],
+    st: &mut ChildState,
+    now: Instant,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    for (uid, app) in running {
+        let Some(rule) = balance
+            .rules
+            .iter()
+            .find(|r| r.closed() && r.matcher.matches(&app.id, &app.category))
+        else {
+            continue;
+        };
+        actions.push(Action::KillApp {
+            uid: *uid,
+            app: app.id.clone(),
+            pids: app.pids.iter().copied().collect(),
+        });
+        let announced = st
+            .app_notified
+            .get(&app.id)
+            .is_some_and(|at| now.duration_since(*at) < APP_NOTICE_INTERVAL);
+        if !announced {
+            st.app_notified.insert(app.id.clone(), now);
+            let (message, kind) = if rule.blocked {
+                (Message::AppBlocked(&app.name), "app-blocked")
+            } else {
+                (Message::AppTimeUp(&app.name), "app-time-up")
+            };
+            actions.push(Action::Notify {
+                uid: *uid,
+                notice: notice(&message.text(locale), "", Urgency::Normal),
+            });
+            actions.push(event(kind, &format!("{} ({})", app.name, rule.matcher)));
+        }
+    }
+    for rule in &balance.rules {
+        warn_app(child, locale, rule, running, st, &mut actions);
+    }
+    actions
+}
+
+/// The warnings before an app rule's time runs out, shown only while an app of the rule runs.
+fn warn_app(
+    child: &ChildPolicy,
+    locale: &str,
+    rule: &RuleBalance,
+    running: &[(u32, &RunningApp)],
+    st: &mut ChildState,
+    actions: &mut Vec<Action>,
+) {
+    let Some(left) = rule.left else { return };
+    let warned = st.rule_warned.entry(rule.matcher.to_string()).or_default();
+    warned.retain(|w| left <= u64::from(*w));
+    let crossed = child
+        .warnings
+        .iter()
+        .any(|w| left <= u64::from(*w) && !warned.contains(w));
+    if left == 0 || !crossed {
+        return;
+    }
+    let Some((uid, app)) = running
+        .iter()
+        .find(|(_, a)| rule.matcher.matches(&a.id, &a.category))
+    else {
+        return;
+    };
+    warned.extend(child.warnings.iter().filter(|w| left <= u64::from(**w)));
+    let minutes = left.div_ceil(60);
+    let urgency = if left <= 60 {
+        Urgency::Critical
+    } else {
+        Urgency::Normal
+    };
+    actions.push(Action::Notify {
+        uid: *uid,
+        notice: notice(
+            &Message::AppMinutesLeft(&app.name, minutes).text(locale),
+            "",
+            urgency,
+        ),
+    });
+    actions.push(event(
+        "app-warning",
+        &format!("{}: {minutes} min left", rule.matcher),
+    ));
+}
+
 /// Shows the warning for the threshold just crossed (once), and forgets thresholds that are above the time left
 /// again (after a grant).
 fn warn(
@@ -343,11 +451,20 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
                 let balances = state.balances.borrow().clone();
                 let sessions = state.sessions.borrow().clone();
                 let all: Vec<&SessionSnapshot> = sessions.values().collect();
+                let apps = state.apps.borrow().clone();
                 let now = Instant::now();
                 for child in &policy.children {
                     let Some(balance) = balances.get(&child.child_id) else { continue };
                     let st = children.entry(child.child_id.clone()).or_default();
-                    for action in plan(child, &policy.locale, balance, &all, st, now) {
+                    let mut actions = plan(child, &policy.locale, balance, &all, st, now);
+                    let running: Vec<(u32, &RunningApp)> = child
+                        .uids
+                        .iter()
+                        .filter_map(|uid| apps.get(uid).map(|a| (*uid, a)))
+                        .flat_map(|(uid, a)| a.values().map(move |app| (uid, app)))
+                        .collect();
+                    actions.extend(plan_apps(child, &policy.locale, balance, &running, st, now));
+                    for action in actions {
                         executor.execute(&child.child_id, action).await;
                     }
                 }
@@ -421,6 +538,21 @@ impl Executor {
             }
             Action::KillLeftovers { uid } if dry => info!(child_id, uid, "dry run: kill leftovers"),
             Action::KillLeftovers { uid } => kill_leftovers(uid),
+            Action::KillApp { uid, app, pids } if dry => {
+                debug!(
+                    child_id,
+                    uid,
+                    app,
+                    processes = pids.len(),
+                    "dry run: close app"
+                )
+            }
+            Action::KillApp { uid, app, pids } => {
+                let killed = kill_app(uid, &pids);
+                if killed > 0 {
+                    info!(child_id, uid, app, processes = killed, "app closed");
+                }
+            }
             Action::Event { kind, detail } => {
                 info!(child_id, kind, detail, "enforcement");
                 self.state.store.log_event(child_id, kind, &detail);
@@ -538,6 +670,29 @@ impl Executor {
     }
 }
 
+/// SIGKILLs the processes that still belong to `uid` (a pid may have been reused meanwhile); returns how many.
+fn kill_app(uid: u32, pids: &[u32]) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let mut killed = 0;
+    for pid in pids {
+        let owner = std::fs::metadata(format!("/proc/{pid}")).map(|m| m.uid());
+        if owner.ok() != Some(uid) {
+            continue;
+        }
+        let Some(target) = i32::try_from(*pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            continue;
+        };
+        match rustix::process::kill_process(target, rustix::process::Signal::KILL) {
+            Ok(()) => killed += 1,
+            Err(e) => debug!(pid, "cannot kill: {e}"),
+        }
+    }
+    killed
+}
+
 /// Kills every process left in the user's slice (cgroup v2 `cgroup.kill`).
 fn kill_leftovers(uid: u32) {
     let path = format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/cgroup.kill");
@@ -580,6 +735,7 @@ mod tests {
             quota_left: left,
             window_left: None,
             counting: true,
+            rules: vec![],
         }
     }
 
@@ -591,6 +747,7 @@ mod tests {
                 Action::Lock { session } => format!("lock {session}"),
                 Action::Terminate { uid } => format!("terminate {uid}"),
                 Action::KillLeftovers { uid } => format!("kill {uid}"),
+                Action::KillApp { app, .. } => format!("close {app}"),
                 Action::Event { kind, .. } => format!("event {kind}"),
             })
             .collect()
@@ -649,6 +806,129 @@ mod tests {
         };
         assert_eq!(notice.summary, "Čas na počítači skončil");
         assert_eq!(notice.body, "O 1 min ťa počítač odhlási.");
+    }
+
+    fn app(id: &str, name: &str, category: &str) -> RunningApp {
+        RunningApp {
+            id: id.into(),
+            name: name.into(),
+            category: category.into(),
+            pids: [100, 101].into(),
+            since: Instant::now(),
+        }
+    }
+
+    fn rule(matcher: &str, blocked: bool, limit: Option<u64>, used: u64) -> RuleBalance {
+        RuleBalance {
+            matcher: familylinux_common::policy::AppMatch::try_from(matcher.to_string())
+                .expect("valid"),
+            blocked,
+            used,
+            limit,
+            left: limit.map(|l| l.saturating_sub(used)),
+        }
+    }
+
+    #[test]
+    fn blocked_apps_are_closed_and_announced_once_a_minute() {
+        let child = ChildPolicy::new("c1", vec![1001]);
+        let mut b = balance(None);
+        b.rules = vec![rule("app:roblox", true, None, 0)];
+        let roblox = app("roblox", "Roblox", "game");
+        let firefox = app("desktop:firefox", "Firefox", "browser");
+        let running = [(1001, &roblox), (1001, &firefox)];
+        let mut st = ChildState::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            kinds(&plan_apps(&child, "en", &b, &running, &mut st, t0)),
+            vec![
+                "close roblox",
+                "notify 1001 Roblox is not allowed",
+                "event app-blocked"
+            ]
+        );
+        assert_eq!(
+            kinds(&plan_apps(
+                &child,
+                "en",
+                &b,
+                &running,
+                &mut st,
+                t0 + Duration::from_secs(5)
+            )),
+            vec!["close roblox"]
+        );
+        assert_eq!(
+            kinds(&plan_apps(
+                &child,
+                "en",
+                &b,
+                &running,
+                &mut st,
+                t0 + Duration::from_secs(61)
+            ))
+            .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn app_time_warnings_and_limit() {
+        let child = ChildPolicy::new("c1", vec![1001]);
+        let minecraft = app("minecraft", "Minecraft", "game");
+        let running = [(1001, &minecraft)];
+        let mut st = ChildState::default();
+        let now = Instant::now();
+        let with = |used| {
+            let mut b = balance(None);
+            b.rules = vec![rule("category:game", false, Some(3600), used)];
+            b
+        };
+        assert!(plan_apps(&child, "en", &with(2000), &running, &mut st, now).is_empty());
+        assert_eq!(
+            kinds(&plan_apps(
+                &child,
+                "en",
+                &with(3000),
+                &running,
+                &mut st,
+                now
+            )),
+            vec![
+                "notify 1001 Minecraft: 10 min left today",
+                "event app-warning"
+            ]
+        );
+        assert!(plan_apps(&child, "en", &with(3001), &running, &mut st, now).is_empty());
+        assert_eq!(
+            kinds(&plan_apps(
+                &child,
+                "sk",
+                &with(3600),
+                &running,
+                &mut st,
+                now
+            )),
+            vec![
+                "close minecraft",
+                "notify 1001 Dnešný čas pre aplikáciu Minecraft sa minul",
+                "event app-time-up"
+            ]
+        );
+        // not running: no warning, and none remembered
+        let mut fresh = ChildState::default();
+        assert!(plan_apps(&child, "en", &with(3500), &[], &mut fresh, now).is_empty());
+        assert_eq!(
+            kinds(&plan_apps(
+                &child,
+                "en",
+                &with(3500),
+                &running,
+                &mut fresh,
+                now
+            ))[0],
+            "notify 1001 Minecraft: 2 min left today"
+        );
     }
 
     #[test]
