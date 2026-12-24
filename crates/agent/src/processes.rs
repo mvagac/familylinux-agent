@@ -328,17 +328,10 @@ impl Tracker {
 
 /// Home directories of the followed users, for their own `.desktop` files.
 fn homes(users: &Users) -> Vec<PathBuf> {
-    let Ok(passwd) = std::fs::read_to_string("/etc/passwd") else {
-        return vec![];
-    };
-    passwd
-        .lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split(':').collect();
-            let uid: u32 = fields.get(2)?.parse().ok()?;
-            let home = fields.get(5)?;
-            users.contains(uid).then(|| PathBuf::from(home))
-        })
+    crate::passwd::accounts()
+        .into_iter()
+        .filter(|a| users.contains(a.uid))
+        .map(|a| a.home)
         .collect()
 }
 

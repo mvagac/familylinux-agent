@@ -109,6 +109,12 @@ fn clean_exe(exe: PathBuf) -> PathBuf {
     }
 }
 
+/// The real uid of this process (the owner of `/proc/self`).
+pub fn own_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").map(|m| m.uid()).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

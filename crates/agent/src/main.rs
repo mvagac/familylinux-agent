@@ -10,6 +10,7 @@ mod ipc;
 mod logind;
 mod network;
 mod notifier;
+mod passwd;
 mod proc_events;
 mod processes;
 mod procfs;
@@ -19,8 +20,8 @@ mod store;
 mod uplink;
 
 use std::io::IsTerminal;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -54,10 +55,18 @@ struct Args {
     /// apps starting and ending (root for kernel events, otherwise /proc is scanned).
     #[arg(long, value_name = "SECONDS")]
     probe_processes: Option<u64>,
+    /// Development: show a test notification (a countdown that is replaced in place) on the desktop of this
+    /// user (root, or the same user).
+    #[arg(long, value_name = "UID")]
+    test_notify: Option<u32>,
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> anyhow::Result<ExitCode> {
+    // the agent started again as a child user to send a notification (see notifier.rs)
+    if std::env::args().nth(1).as_deref() == Some(notifier::HELPER_FLAG) {
+        return Ok(notifier::helper_main().await);
+    }
     let args = Args::parse();
     let (config, from_file) = AgentConfig::load_or_default(&args.config)?;
     init_logging(&config.log_level);
@@ -76,20 +85,57 @@ async fn main() -> anyhow::Result<()> {
             ),
             None => println!("No local policy (it comes from the server)"),
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     info!(version = VERSION, server = ?config.server_url, "starting");
+    if let Some(uid) = args.test_notify {
+        test_notify(uid).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if !running_as_root() {
         warn!("not running as root: tracking and enforcement will not work (fine for development)");
     }
 
     let state = Arc::new(AgentState::new(config, policy));
     match (args.probe_input, args.probe_processes) {
-        (Some(seconds), _) => probe_input(state, seconds).await,
-        (_, Some(seconds)) => probe_processes(state, seconds).await,
-        _ => run(state).await,
+        (Some(seconds), _) => probe_input(state, seconds).await?,
+        (_, Some(seconds)) => probe_processes(state, seconds).await?,
+        _ => run(state).await?,
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Shows "5 minutes left", then replaces it with a critical "1 minute left".
+async fn test_notify(uid: u32) -> anyhow::Result<()> {
+    let notifier = notifier::Notifier::default();
+    let steps = [
+        (5, notifier::Urgency::Normal),
+        (1, notifier::Urgency::Critical),
+    ];
+    for (i, (minutes, urgency)) in steps.into_iter().enumerate() {
+        if i > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        }
+        let notice = notifier::Notice {
+            summary: format!("{minutes} min of computer time left"),
+            body: "FamilyLinux test notification <not markup> & more".into(),
+            urgency,
+            timeout_ms: None,
+            replaces: 0,
+        };
+        let started = std::time::Instant::now();
+        let d = notifier.show(uid, notice).await?;
+        println!(
+            "shown: id {} by {} in {} ms ({:?}), capabilities: {}",
+            d.id,
+            d.server,
+            started.elapsed().as_millis(),
+            urgency,
+            d.capabilities.join(" ")
+        );
+    }
+    Ok(())
 }
 
 /// Runs only the process tracker for every regular user, then prints the running apps.
@@ -243,7 +289,5 @@ fn init_logging(level: &str) {
 }
 
 fn running_as_root() -> bool {
-    std::fs::metadata("/proc/self")
-        .map(|m| m.uid() == 0)
-        .unwrap_or(false)
+    procfs::own_uid() == Some(0)
 }

@@ -23,7 +23,7 @@ Agent modules (`crates/agent/src`):
 | `sessions`, `logind` | logind over D-Bus: sessions, active/locked/idle, lock/terminate | ✅ spike done (`docs/spikes/logind.md`) |
 | `processes`, `proc_events`, `procfs`, `apps` | kernel process events, `/proc`, app identification | ✅ spike done (`docs/spikes/processes.md`) |
 | `input` | last keyboard/mouse/touch/gamepad activity (evdev) | ✅ spike done (`docs/spikes/input.md`) |
-| `notifier` | notifications on the child's session bus | phase 0 spike |
+| `notifier`, `passwd` | notifications on the child's session bus (a helper running as the child) | ✅ spike done (`docs/spikes/notifier.md`) |
 | `network` | nftables per child | phase 0 spike |
 | `enforcer` | warn, lock, logout, kill, PAM deny | phase 0 spike (PAM), phase 1 |
 | `accounting` | screen-time counting, ledger | phase 1 |
@@ -49,6 +49,8 @@ cargo run -p familylinux-agent -- --config dev/agent.toml --check  # just check 
 ```
 
 Running apps of every regular user: `./target/debug/familylinux-agent --config dev/agent.toml --probe-processes 10`
+
+Test notification on a user's desktop (root, or your own uid): `./target/debug/familylinux-agent --config dev/agent.toml --test-notify $(id -u)`
 
 Input devices (needs root): `sudo ./target/debug/familylinux-agent --config dev/agent.toml --probe-input 30`
 

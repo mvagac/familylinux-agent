@@ -329,6 +329,7 @@ dependencies = [
  "futures-util",
  "netlink-sys",
  "regex",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
