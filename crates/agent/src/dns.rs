@@ -21,8 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
+use familylinux_common::clock;
 use familylinux_common::config::AgentConfig;
-use familylinux_common::policy::{ChildPolicy, FilterMode, InternetPolicy, Upstream, local_now};
+use familylinux_common::policy::{ChildPolicy, FilterMode, InternetPolicy, Upstream};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
@@ -185,7 +186,7 @@ struct ChildProxy {
 impl ChildProxy {
     async fn handle(&self, query: &[u8], tcp: bool) -> Option<Vec<u8>> {
         let question = dnsmsg::parse_query(query)?;
-        let (day, time) = local_now();
+        let (day, time) = clock::day_and_time();
         let verdict = self
             .filter
             .decide(&question.name, self.internet.allowed_at(day, time));

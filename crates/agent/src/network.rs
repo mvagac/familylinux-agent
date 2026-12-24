@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use familylinux_common::policy::{Policy, local_now};
+use familylinux_common::clock;
+use familylinux_common::policy::Policy;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tracing::{error, info, warn};
@@ -84,7 +85,7 @@ pub struct ChildRules {
 }
 
 pub fn child_rules(policy: &Policy) -> Vec<ChildRules> {
-    let (day, time) = local_now();
+    let (day, time) = clock::day_and_time();
     policy
         .children
         .iter()

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
+use familylinux_common::clock;
 use familylinux_common::report::{
     AppLimitUsage, AppUsage, DailyReport, DomainUsage, EventEntry, Period,
 };
@@ -196,7 +197,7 @@ impl Store {
 
     /// Records an event for the report, at the current local time.
     pub fn log_event(&self, child: &str, kind: &str, detail: &str) {
-        let now = Local::now();
+        let now = clock::now();
         let result = self.conn().execute(
             "INSERT INTO event_log (child_id, day, time, kind, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -403,10 +404,6 @@ pub fn site_of(name: &str) -> String {
     labels[labels.len().saturating_sub(keep)..].join(".")
 }
 
-pub fn today() -> String {
-    Local::now().format("%Y-%m-%d").to_string()
-}
-
 pub fn parse_day(day: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()
 }
@@ -421,13 +418,13 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
         tokio::select! {
             _ = shutdown.wait() => break,
             Some(hit) = recv(&mut hits) => {
-                let entry = counts.entry((hit.child_id, today(), site_of(&hit.name))).or_default();
+                let entry = counts.entry((hit.child_id, clock::today(), site_of(&hit.name))).or_default();
                 entry.0 += 1;
                 entry.1 += u64::from(hit.blocked);
             }
             _ = flush.tick() => write_dns(&state, &mut counts),
             _ = prune.tick() => {
-                let cutoff = Local::now().date_naive() - chrono::Days::new(RETENTION_DAYS);
+                let cutoff = clock::now().date() - chrono::Days::new(RETENTION_DAYS);
                 match state.store.prune(&cutoff.format("%Y-%m-%d").to_string()) {
                     Ok(0) => {}
                     Ok(n) => info!(rows = n, "deleted data older than {RETENTION_DAYS} days"),

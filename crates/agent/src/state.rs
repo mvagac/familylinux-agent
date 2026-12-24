@@ -61,7 +61,10 @@ impl AgentState {
         Self {
             config,
             started: Instant::now(),
-            policy: RwLock::new(policy),
+            policy: RwLock::new({
+                familylinux_common::clock::set_zone(policy.as_ref().map(|p| p.timezone.as_str()));
+                policy
+            }),
             policy_changes: watch::Sender::new(0),
             sessions: watch::Sender::new(SessionMap::new()),
             input: InputActivity::new(),
@@ -124,6 +127,7 @@ impl AgentState {
         save_atomically(&path, &policy.to_json())
             .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
         let version = policy.version;
+        familylinux_common::clock::set_zone(Some(&policy.timezone));
         *guard = Some(policy);
         drop(guard);
         self.policy_changes.send_modify(|n| *n += 1);
@@ -172,7 +176,7 @@ impl AgentState {
                                 .get(&lock_test_key(&c.child_id))
                                 .map(|v| v == "ok"),
                             internet: {
-                                let (day, time) = familylinux_common::policy::local_now();
+                                let (day, time) = familylinux_common::clock::day_and_time();
                                 c.internet.allowed_at(day, time)
                             },
                         }
@@ -186,6 +190,8 @@ impl AgentState {
             enrolled: false,
             policy_version: policy.map(|p| p.version),
             uptime_seconds: self.started.elapsed().as_secs(),
+            timezone: familylinux_common::clock::zone_name(),
+            today: familylinux_common::clock::today(),
             children,
             sessions: sessions
                 .values()

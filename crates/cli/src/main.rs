@@ -11,13 +11,14 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use chrono::{Local, NaiveDate, Weekday};
 use clap::{Parser, Subcommand};
+use familylinux_common::clock;
 use familylinux_common::config::AgentConfig;
 use familylinux_common::ipc::{self, ChildAction, IpcRequest, IpcResponse, StatusReport};
 use familylinux_common::login::{self, Verdict};
 use familylinux_common::messages::{LOCALES, Message};
 use familylinux_common::policy::{
     AppMatch, AppRule, CATEGORIES, ChildPolicy, DailyQuota, DaySet, DnsPolicy, FilterMode,
-    InternetMode, LimitAction, Policy, TimeWindow, day_name, local_now,
+    InternetMode, LimitAction, Policy, TimeWindow, day_name,
 };
 use familylinux_common::report::DailyReport;
 use familylinux_common::{CHILD_GROUP, accounts, duration, paths};
@@ -90,6 +91,8 @@ enum Command {
         #[arg(long)]
         locale: Option<String>,
     },
+    /// The family's time zone, e.g. Europe/Bratislava (needs sudo). Days, allowed hours and reports follow it.
+    Timezone { zone: String },
     /// Language of the messages to children: en, sk, de, es, fr (needs sudo).
     Language { code: String },
     /// Add, remove or list children (needs sudo).
@@ -325,6 +328,20 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             json,
         } => report(socket, child, &day, week, json)?,
         Command::Init { timezone, locale } => init(socket, timezone, locale)?,
+        Command::Timezone { zone } => {
+            let zone = clock::parse_zone(&zone)
+                .map_err(anyhow::Error::msg)?
+                .name()
+                .to_owned();
+            edit(socket, |p| {
+                p.timezone = zone.clone();
+                clock::set_zone(Some(&zone));
+                Ok(format!(
+                    "The family's time zone is now {zone} (it is {} there)",
+                    clock::now().format("%a %H:%M")
+                ))
+            })?
+        }
         Command::Language { code } => {
             if !LOCALES.contains(&code.as_str()) {
                 bail!(
@@ -444,9 +461,22 @@ fn unexpected<T>(response: IpcResponse) -> anyhow::Result<T> {
 
 fn get_policy(socket: &Path) -> anyhow::Result<Option<Policy>> {
     match ask(socket, &IpcRequest::GetPolicy)? {
-        IpcResponse::Policy { policy } => Ok(policy),
+        IpcResponse::Policy { policy } => {
+            clock::set_zone(policy.as_ref().map(|p| p.timezone.as_str()));
+            Ok(policy)
+        }
         other => unexpected(other),
     }
+}
+
+/// The family's date today, from the agent (it follows the policy's time zone, which a child cannot read);
+/// the computer's date if the agent does not say.
+fn family_today(socket: &Path) -> NaiveDate {
+    match ask(socket, &IpcRequest::Status) {
+        Ok(IpcResponse::Status(s)) => NaiveDate::parse_from_str(&s.today, "%Y-%m-%d").ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| Local::now().date_naive())
 }
 
 /// Reads the policy from the agent, changes it and sends it back; the agent refuses it if someone else changed
@@ -763,7 +793,7 @@ fn app_command(socket: &Path, action: AppCommand) -> anyhow::Result<()> {
                     out!("  {:<40} {}", r.matcher.to_string(), describe_rule(r));
                 }
             }
-            let today = Local::now().date_naive();
+            let today = clock::now().date();
             let request = IpcRequest::Report {
                 child_id: None,
                 from: (today - chrono::Days::new(6))
@@ -823,9 +853,15 @@ fn init(socket: &Path, timezone: Option<String>, locale: Option<String>) -> anyh
             policy.children.len()
         );
     }
-    let timezone = timezone
-        .or_else(system_timezone)
-        .unwrap_or_else(|| "UTC".into());
+    let timezone = match timezone {
+        Some(zone) => clock::parse_zone(&zone)
+            .map_err(anyhow::Error::msg)?
+            .name()
+            .to_owned(),
+        None => system_timezone()
+            .filter(|zone| clock::parse_zone(zone).is_ok())
+            .unwrap_or_else(|| "UTC".into()),
+    };
     let locale = match locale {
         Some(l) if LOCALES.contains(&l.as_str()) => l,
         Some(l) => bail!("unknown language {l:?}: use one of {}", LOCALES.join(", ")),
@@ -1109,7 +1145,7 @@ fn report(
     week: bool,
     json: bool,
 ) -> anyhow::Result<()> {
-    let today = Local::now().date_naive();
+    let today = family_today(socket);
     let last = match day {
         "today" => today,
         "yesterday" => today.pred_opt().unwrap_or(today),
@@ -1407,7 +1443,8 @@ fn without_agent(config: &Path, account: &accounts::Account, service: &str) -> V
                 Verdict::Deny(Message::AgentDown.text(&policy.locale))
             }
             Some(_) => {
-                let (day, time) = local_now();
+                clock::set_zone(Some(&policy.timezone));
+                let (day, time) = clock::day_and_time();
                 login::decide(&policy, account.uid, service, day, time, None)
             }
             None => Verdict::Allow,
@@ -1433,6 +1470,9 @@ fn print_status(report: &StatusReport) {
         "FamilyLinux agent {}, {mode}, {policy}",
         report.agent_version
     );
+    if !report.today.is_empty() {
+        out!("Today: {} (time zone {})", report.today, report.timezone);
+    }
     if report.children.is_empty() {
         out!("No time limits for this account.");
     }
@@ -1662,6 +1702,7 @@ mod tests {
         );
         assert!(parse(&["report", "--week"]).is_ok());
         assert!(parse(&["language", "sk"]).is_ok());
+        assert!(parse(&["timezone", "Europe/Bratislava"]).is_ok());
         assert!(parse(&["app", "block", "anna", "app:roblox"]).is_ok());
         assert!(parse(&["app", "limit", "anna", "category:game", "1h"]).is_ok());
         assert!(parse(&["app", "list"]).is_ok());

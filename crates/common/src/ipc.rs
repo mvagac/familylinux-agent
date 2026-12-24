@@ -90,6 +90,11 @@ pub struct StatusReport {
     pub enrolled: bool,
     pub policy_version: Option<u64>,
     pub uptime_seconds: u64,
+    /// The family's time zone (the policy's, or the computer's without a policy) and its date today.
+    #[serde(default)]
+    pub timezone: String,
+    #[serde(default)]
+    pub today: String,
     pub children: Vec<ChildStatus>,
     /// Login sessions (root sees all, anyone else only their own).
     #[serde(default)]
@@ -215,6 +220,8 @@ mod tests {
             enrolled: false,
             policy_version: Some(42),
             uptime_seconds: 5,
+            timezone: "Europe/Bratislava".into(),
+            today: "2026-12-24".into(),
             children: vec![ChildStatus {
                 child_id: "c1".into(),
                 uids: vec![1001],

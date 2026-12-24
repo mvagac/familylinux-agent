@@ -2,6 +2,7 @@
 //! the agent ↔ server protocol (`docs/protocol.md`) and the local IPC protocol.
 
 pub mod accounts;
+pub mod clock;
 pub mod config;
 pub mod duration;
 pub mod ipc;

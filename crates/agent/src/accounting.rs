@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::{Datelike, Timelike, Utc};
+use familylinux_common::clock;
 use familylinux_common::policy::{AppMatch, ChildPolicy};
 use tracing::{debug, info, warn};
 
@@ -171,7 +172,7 @@ struct Accountant {
     ledgers: HashMap<String, Ledger>,
     batch: UsageBatch,
     last: Instant,
-    last_wall: chrono::DateTime<Local>,
+    last_wall: chrono::DateTime<Utc>,
 }
 
 impl Accountant {
@@ -180,7 +181,7 @@ impl Accountant {
             ledgers: HashMap::new(),
             batch: UsageBatch::default(),
             last: Instant::now(),
-            last_wall: Local::now(),
+            last_wall: Utc::now(),
         }
     }
 
@@ -188,12 +189,13 @@ impl Accountant {
         let now = Instant::now();
         let delta = now.duration_since(self.last).min(MAX_DELTA);
         self.last = now;
-        let wall = Local::now();
-        let drift = (wall - self.last_wall).num_seconds() - delta.as_secs() as i64;
+        let utc = Utc::now();
+        let drift = (utc - self.last_wall).num_seconds() - delta.as_secs() as i64;
         if drift.abs() > CLOCK_JUMP {
             warn!(seconds = drift, "the wall clock jumped");
         }
-        self.last_wall = wall;
+        self.last_wall = utc;
+        let wall = clock::now();
 
         let day = wall.format("%Y-%m-%d").to_string();
         let weekday = wall.weekday();

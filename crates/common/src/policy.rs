@@ -180,7 +180,7 @@ impl TimeWindow {
 }
 
 /// A time of day in minutes since midnight, written `HH:MM` (`00:00`…`24:00`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ClockTime(u16);
 
@@ -394,15 +394,6 @@ pub struct InternetPolicy {
     pub windows: Vec<TimeWindow>,
 }
 
-/// The machine's local weekday and time. The policy's `timezone` is not applied yet: the computer is assumed
-/// to run in the family's time zone.
-pub fn local_now() -> (Weekday, ClockTime) {
-    use chrono::{Datelike, Timelike};
-    let now = chrono::Local::now();
-    let time = ClockTime::new(now.hour() as u16, now.minute() as u16).unwrap_or(ClockTime(0));
-    (now.weekday(), time)
-}
-
 impl InternetPolicy {
     /// Whether the child may use the internet at this local day and time.
     pub fn allowed_at(&self, day: Weekday, time: ClockTime) -> bool {
@@ -545,6 +536,9 @@ impl Policy {
     /// Checks what the types alone cannot.
     pub fn validate(&self) -> Result<(), PolicyError> {
         let mut problems = Vec::new();
+        if let Err(e) = crate::clock::parse_zone(&self.timezone) {
+            problems.push(e);
+        }
         let mut uids = HashSet::new();
         let mut child_ids = HashSet::new();
         for child in &self.children {
@@ -803,6 +797,13 @@ mod tests {
         assert!(!firefox.matches("desktop:firefox-esr", "browser"));
         assert_eq!(firefox.to_string(), "app:desktop:firefox");
         assert!(AppMatch::try_from("firefox".to_string()).is_err());
+    }
+
+    #[test]
+    fn the_time_zone_must_exist() {
+        let json = r#"{"version":1,"timezone":"Europe/Atlantis","children":[]}"#;
+        let err = Policy::from_json(json).expect_err("unknown zone");
+        assert!(err.to_string().contains("Europe/Atlantis"), "{err}");
     }
 
     #[test]

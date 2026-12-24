@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use familylinux_common::clock;
 use familylinux_common::ipc::{self, IpcRequest, IpcResponse, MAX_REQUEST};
 use familylinux_common::login::{self, Verdict};
-use familylinux_common::policy::local_now;
 use familylinux_common::{accounts, duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -185,7 +185,7 @@ fn grant(state: &AgentState, child_id: &str, seconds: i64) -> IpcResponse {
     }
     if let Err(e) = state
         .store
-        .add_grant(child_id, &store::today(), seconds, "cli")
+        .add_grant(child_id, &clock::today(), seconds, "cli")
     {
         return error(format!("cannot save the grant: {e}"));
     }
@@ -289,7 +289,7 @@ fn login_check(state: &AgentState, user: &str, service: &str) -> IpcResponse {
             message: None,
         };
     };
-    let (day, time) = local_now();
+    let (day, time) = clock::day_and_time();
     let quota_left = policy
         .child_of_uid(account.uid)
         .and_then(|c| state.balances.borrow().get(&c.child_id).cloned())
