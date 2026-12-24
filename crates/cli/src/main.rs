@@ -16,8 +16,8 @@ use familylinux_common::ipc::{self, ChildAction, IpcRequest, IpcResponse, Status
 use familylinux_common::login::{self, Verdict};
 use familylinux_common::messages::{LOCALES, Message};
 use familylinux_common::policy::{
-    AppMatch, AppRule, CATEGORIES, ChildPolicy, DailyQuota, DaySet, InternetMode, LimitAction,
-    Policy, TimeWindow, day_name, local_now,
+    AppMatch, AppRule, CATEGORIES, ChildPolicy, DailyQuota, DaySet, DnsPolicy, FilterMode,
+    InternetMode, LimitAction, Policy, TimeWindow, day_name, local_now,
 };
 use familylinux_common::report::DailyReport;
 use familylinux_common::{CHILD_GROUP, accounts, duration, paths};
@@ -146,6 +146,13 @@ enum Command {
         #[command(subcommand)]
         action: InternetCommand,
     },
+    /// Web filtering: `dns anna block tiktok.com`, `dns anna allow wikipedia.org`, `dns anna mode whitelist`,
+    /// `dns anna upstream adguard-family`, `dns anna safesearch off`, `dns anna show`.
+    Dns {
+        child: String,
+        #[command(subcommand)]
+        action: DnsCommand,
+    },
     /// Use a code from a parent to get more time without internet.
     Redeem { code: String },
     /// Connect this computer to the website (needs sudo). The code is shown on the website.
@@ -237,6 +244,46 @@ enum InternetCommand {
     },
 }
 
+#[derive(Subcommand)]
+enum DnsCommand {
+    /// Block sites (with all their subdomains): `block tiktok.com roblox.com`.
+    Block {
+        #[arg(required = true)]
+        domains: Vec<String>,
+    },
+    /// Allow sites: an exception from the blocking, or the sites of the whitelist mode.
+    Allow {
+        #[arg(required = true)]
+        domains: Vec<String>,
+    },
+    /// Take sites off both lists.
+    Unblock {
+        #[arg(required = true)]
+        domains: Vec<String>,
+    },
+    /// `blocklist`: everything except blocked sites; `whitelist`: only allowed sites.
+    Mode { mode: FilterModeArg },
+    /// Where allowed queries go: cloudflare-family (default), cleanbrowsing-family, adguard-family, system
+    /// (no family filtering), or an address such as 192.168.1.2 (a Pi-hole).
+    Upstream { upstream: String },
+    /// Safe variants of Google, YouTube, Bing and DuckDuckGo.
+    Safesearch { state: OnOff },
+    /// The child's web filtering.
+    Show,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FilterModeArg {
+    Blocklist,
+    Whitelist,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum LimitActionArg {
     Logout,
@@ -326,6 +373,22 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::App { action } => app_command(socket, action)?,
         Command::Internet { child, action } => {
             edit(socket, |p| internet(child_mut(p, &child)?, &child, action))?
+        }
+        Command::Dns {
+            child,
+            action: DnsCommand::Show,
+        } => {
+            let policy = get_policy(socket)?
+                .context("there is no policy yet: run `sudo familylinux init`")?;
+            let c = policy
+                .child(&child)
+                .with_context(|| format!("no child {child:?}: see `familylinux child list`"))?;
+            for line in describe_dns(&c.dns) {
+                out!("{line}");
+            }
+        }
+        Command::Dns { child, action } => {
+            edit(socket, |p| dns(child_mut(p, &child)?, &child, action))?
         }
         Command::Redeem { code } => ok(ask(socket, &IpcRequest::Redeem { code })?)?,
         Command::Enroll { code, server } => ok(ask(socket, &IpcRequest::Enroll { code, server })?)?,
@@ -459,6 +522,139 @@ fn internet(child: &mut ChildPolicy, id: &str, action: InternetCommand) -> anyho
     };
     internet.mode = mode;
     Ok(format!("Internet of {id}: {text}"))
+}
+
+/// A domain as the DNS lists keep it: lowercase, without a scheme, path, port or `www.` (a rule covers the
+/// subdomains anyway), e.g. `https://www.YouTube.com/watch?v=1` → `youtube.com`.
+fn domain(text: &str) -> anyhow::Result<String> {
+    let lower = text.trim().to_ascii_lowercase();
+    let rest = lower.split_once("://").map_or(lower.as_str(), |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let d = host.split(':').next().unwrap_or_default().trim_matches('.');
+    let d = d.strip_prefix("www.").unwrap_or(d);
+    let valid_label = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && l.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    if d.len() > 253 || !d.contains('.') || !d.split('.').all(valid_label) {
+        bail!("{text:?} is not a domain like youtube.com");
+    }
+    Ok(d.to_owned())
+}
+
+fn dns(child: &mut ChildPolicy, id: &str, action: DnsCommand) -> anyhow::Result<String> {
+    let dns = &mut child.dns;
+    let names = |domains: &[String]| -> anyhow::Result<Vec<String>> {
+        domains.iter().map(|d| domain(d)).collect()
+    };
+    Ok(match action {
+        DnsCommand::Block { domains } => {
+            let domains = names(&domains)?;
+            dns.allow.retain(|d| !domains.contains(d));
+            for d in &domains {
+                if !dns.block.contains(d) {
+                    dns.block.push(d.clone());
+                }
+            }
+            format!("Blocked for {id}: {} (with subdomains)", domains.join(", "))
+        }
+        DnsCommand::Allow { domains } => {
+            let domains = names(&domains)?;
+            dns.block.retain(|d| !domains.contains(d));
+            for d in &domains {
+                if !dns.allow.contains(d) {
+                    dns.allow.push(d.clone());
+                }
+            }
+            let mut text = format!("Allowed for {id}: {}", domains.join(", "));
+            if dns.mode == FilterMode::Blocklist && dns.upstream != "system" {
+                text.push_str(&format!(
+                    "\n(the family DNS {} may still block a site it considers adult)",
+                    dns.upstream
+                ));
+            }
+            text
+        }
+        DnsCommand::Unblock { domains } => {
+            let domains = names(&domains)?;
+            let before = dns.block.len() + dns.allow.len();
+            dns.block.retain(|d| !domains.contains(d));
+            dns.allow.retain(|d| !domains.contains(d));
+            if dns.block.len() + dns.allow.len() == before {
+                bail!("{} is on neither list of {id}", domains.join(", "));
+            }
+            format!("Taken off the lists of {id}: {}", domains.join(", "))
+        }
+        DnsCommand::Mode { mode } => {
+            dns.mode = match mode {
+                FilterModeArg::Blocklist => FilterMode::Blocklist,
+                FilterModeArg::Whitelist => FilterMode::Whitelist,
+            };
+            match dns.mode {
+                FilterMode::Blocklist => {
+                    format!("{id} can open every site except the blocked ones")
+                }
+                FilterMode::Whitelist if dns.allow.is_empty() => format!(
+                    "{id} can open only allowed sites, and none is allowed yet: add them with \
+                     `familylinux dns {id} allow wikipedia.org …`"
+                ),
+                FilterMode::Whitelist => format!(
+                    "{id} can open only the allowed sites: {}",
+                    dns.allow.join(", ")
+                ),
+            }
+        }
+        DnsCommand::Upstream { upstream } => {
+            let old = std::mem::replace(&mut dns.upstream, upstream.trim().to_owned());
+            if let Err(e) = dns.upstream() {
+                dns.upstream = old;
+                bail!(
+                    "{e}: use cloudflare-family, cleanbrowsing-family, adguard-family, system or an address"
+                );
+            }
+            let mut text = format!("DNS of {id} goes to {}", dns.upstream);
+            if dns.upstream == "system" {
+                text.push_str(" (the computer's resolvers: no filtering of adult sites)");
+            }
+            text
+        }
+        DnsCommand::Safesearch { state } => {
+            dns.safe_search = state == OnOff::On;
+            format!(
+                "SafeSearch for {id}: {}",
+                if dns.safe_search { "on" } else { "off" }
+            )
+        }
+        DnsCommand::Show => unreachable!("handled without editing"),
+    })
+}
+
+fn describe_dns(dns: &DnsPolicy) -> Vec<String> {
+    let list = |l: &[String]| {
+        if l.is_empty() {
+            "none".to_owned()
+        } else {
+            l.join(", ")
+        }
+    };
+    vec![
+        format!(
+            "Mode:       {}",
+            match dns.mode {
+                FilterMode::Blocklist => "blocklist (everything except blocked sites)",
+                FilterMode::Whitelist => "whitelist (only allowed sites)",
+            }
+        ),
+        format!("Upstream:   {}", dns.upstream),
+        format!("SafeSearch: {}", if dns.safe_search { "on" } else { "off" }),
+        format!("Blocked:    {}", list(&dns.block)),
+        format!("Allowed:    {}", list(&dns.allow)),
+    ]
 }
 
 /// Parses `app:<id>` or `category:<name>`, with a hint for the usual mistakes.
@@ -1353,6 +1549,61 @@ mod tests {
     }
 
     #[test]
+    fn domains_are_cleaned() {
+        for (input, expected) in [
+            ("youtube.com", "youtube.com"),
+            ("WWW.YouTube.com.", "youtube.com"),
+            ("https://www.youtube.com/watch?v=1", "youtube.com"),
+            ("http://user@m.tiktok.com:8080/x", "m.tiktok.com"),
+            ("roblox.com#top", "roblox.com"),
+            ("xn--bcher-kva.de", "xn--bcher-kva.de"),
+        ] {
+            assert_eq!(domain(input).expect(input), expected);
+        }
+        for bad in [
+            "youtube",
+            "",
+            "-a.com",
+            "a..com",
+            "a b.com",
+            "https://",
+            "bücher.de",
+        ] {
+            assert!(domain(bad).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn dns_lists_stay_apart() {
+        let mut c = ChildPolicy::new("anna", vec![1001]);
+        let block = |d: &[&str]| DnsCommand::Block {
+            domains: d.iter().map(|s| s.to_string()).collect(),
+        };
+        let allow = |d: &[&str]| DnsCommand::Allow {
+            domains: d.iter().map(|s| s.to_string()).collect(),
+        };
+        dns(&mut c, "anna", block(&["tiktok.com", "www.tiktok.com"])).expect("blocked");
+        assert_eq!(c.dns.block, vec!["tiktok.com"]);
+        dns(&mut c, "anna", allow(&["tiktok.com"])).expect("allowed");
+        assert!(c.dns.block.is_empty());
+        assert_eq!(c.dns.allow, vec!["tiktok.com"]);
+        let unblock = DnsCommand::Unblock {
+            domains: vec!["tiktok.com".into()],
+        };
+        dns(&mut c, "anna", unblock).expect("taken off");
+        assert!(c.dns.allow.is_empty());
+        let again = DnsCommand::Unblock {
+            domains: vec!["tiktok.com".into()],
+        };
+        assert!(dns(&mut c, "anna", again).is_err());
+        let bad = DnsCommand::Upstream {
+            upstream: "google".into(),
+        };
+        assert!(dns(&mut c, "anna", bad).is_err());
+        assert_eq!(c.dns.upstream, "cloudflare-family");
+    }
+
+    #[test]
     fn app_rules_are_checked() {
         assert!(app_rule("category:game").is_ok());
         assert!(app_rule("app:desktop:firefox").is_ok());
@@ -1414,5 +1665,9 @@ mod tests {
         assert!(parse(&["app", "block", "anna", "app:roblox"]).is_ok());
         assert!(parse(&["app", "limit", "anna", "category:game", "1h"]).is_ok());
         assert!(parse(&["app", "list"]).is_ok());
+        assert!(parse(&["dns", "anna", "block", "tiktok.com", "roblox.com"]).is_ok());
+        assert!(parse(&["dns", "anna", "block"]).is_err());
+        assert!(parse(&["dns", "anna", "mode", "whitelist"]).is_ok());
+        assert!(parse(&["dns", "anna", "safesearch", "off"]).is_ok());
     }
 }
