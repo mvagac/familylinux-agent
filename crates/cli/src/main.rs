@@ -14,6 +14,7 @@ use clap::{Parser, Subcommand};
 use familylinux_common::config::AgentConfig;
 use familylinux_common::ipc::{self, ChildAction, IpcRequest, IpcResponse, StatusReport};
 use familylinux_common::login::{self, Verdict};
+use familylinux_common::messages::{LOCALES, Message};
 use familylinux_common::policy::{
     ChildPolicy, DailyQuota, DaySet, InternetMode, LimitAction, Policy, TimeWindow, day_name,
     local_now,
@@ -34,7 +35,6 @@ macro_rules! out {
     }};
 }
 
-const LOCALES: &[&str] = &["en", "sk", "de", "es", "fr"];
 const WEEK: [Weekday; 7] = [
     Weekday::Mon,
     Weekday::Tue,
@@ -90,6 +90,8 @@ enum Command {
         #[arg(long)]
         locale: Option<String>,
     },
+    /// Language of the messages to children: en, sk, de, es, fr (needs sudo).
+    Language { code: String },
     /// Add, remove or list children (needs sudo).
     Child {
         #[command(subcommand)]
@@ -251,6 +253,21 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             json,
         } => report(socket, child, &day, week, json)?,
         Command::Init { timezone, locale } => init(socket, timezone, locale)?,
+        Command::Language { code } => {
+            if !LOCALES.contains(&code.as_str()) {
+                bail!(
+                    "unknown language {code:?}: use one of {}",
+                    LOCALES.join(", ")
+                );
+            }
+            edit(socket, |p| {
+                p.locale = code.clone();
+                Ok(format!(
+                    "Messages to children are now in {code}, e.g. \"{}\"",
+                    Message::TimeIsOver.text(&code)
+                ))
+            })?
+        }
         Command::Child { action } => child_command(socket, action)?,
         Command::Policy { action } => policy_command(socket, action)?,
         Command::Time {
@@ -997,14 +1014,18 @@ fn without_agent(config: &Path, account: &accounts::Account, service: &str) -> V
         .and_then(|text| Policy::from_json(&text).ok());
     match policy {
         Some(policy) => match policy.child_of_uid(account.uid) {
-            Some(child) if child.fail_closed => Verdict::Deny(login::AGENT_DOWN.into()),
+            Some(child) if child.fail_closed => {
+                Verdict::Deny(Message::AgentDown.text(&policy.locale))
+            }
             Some(_) => {
                 let (day, time) = local_now();
                 login::decide(&policy, account.uid, service, day, time, None)
             }
             None => Verdict::Allow,
         },
-        None if accounts::in_group(account, CHILD_GROUP) => Verdict::Deny(login::AGENT_DOWN.into()),
+        None if accounts::in_group(account, CHILD_GROUP) => {
+            Verdict::Deny(Message::AgentDown.text("en"))
+        }
         None => Verdict::Allow,
     }
 }
@@ -1174,5 +1195,6 @@ mod tests {
             "--user is required"
         );
         assert!(parse(&["report", "--week"]).is_ok());
+        assert!(parse(&["language", "sk"]).is_ok());
     }
 }

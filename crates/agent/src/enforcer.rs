@@ -8,7 +8,7 @@
 //!
 //! Also the immediate `lock`/`logout` and the lock test from the CLI. The decisions are made by [`plan`], a pure
 //! function of the policy, the balance, the sessions and the time; [`Executor`] carries them out.
-//! Messages are in English for now (the policy's locale comes later).
+//! Messages are in the policy's language (`familylinux_common::messages`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use familylinux_common::duration;
 use familylinux_common::ipc::ChildAction;
+use familylinux_common::messages::Message;
 use familylinux_common::policy::{ChildPolicy, LimitAction};
 use familylinux_common::protocol::SessionKind;
 use tokio::sync::{mpsc, oneshot};
@@ -94,6 +95,7 @@ enum Phase {
 /// Decides what to do for one child now. `sessions` are all current sessions (the child's are picked here).
 pub fn plan(
     child: &ChildPolicy,
+    locale: &str,
     balance: &Balance,
     sessions: &[&SessionSnapshot],
     st: &mut ChildState,
@@ -122,7 +124,7 @@ pub fn plan(
         st.ended.clear();
         match remaining {
             None => st.warned.clear(),
-            Some(left) => warn(child, left, &mine, st, &mut actions),
+            Some(left) => warn(child, locale, left, &mine, st, &mut actions),
         }
         return actions;
     };
@@ -145,8 +147,8 @@ pub fn plan(
                 actions.push(Action::Notify {
                     uid,
                     notice: notice(
-                        "Computer time is over",
-                        &format!("You will be logged out in {}.", duration::format(grace)),
+                        &Message::TimeIsOver.text(locale),
+                        &Message::LogoutIn(&duration::format(grace)).text(locale),
                         Urgency::Critical,
                     ),
                 });
@@ -178,8 +180,8 @@ pub fn plan(
                 actions.push(Action::Notify {
                     uid,
                     notice: notice(
-                        "Computer time is over",
-                        "The screen is locked.",
+                        &Message::TimeIsOver.text(locale),
+                        &Message::ScreenLocked.text(locale),
                         Urgency::Critical,
                     ),
                 });
@@ -238,6 +240,7 @@ pub fn plan(
 /// again (after a grant).
 fn warn(
     child: &ChildPolicy,
+    locale: &str,
     left: u64,
     mine: &[&SessionSnapshot],
     st: &mut ChildState,
@@ -260,15 +263,15 @@ fn warn(
         Urgency::Normal
     };
     let what = match child.limit_action {
-        LimitAction::Logout => "Save your work: you will be logged out then.",
-        LimitAction::Lock => "The screen will be locked then.",
+        LimitAction::Logout => Message::SaveYourWork,
+        LimitAction::Lock => Message::ScreenWillLock,
     };
     for uid in graphical_uids(mine) {
         actions.push(Action::Notify {
             uid,
             notice: notice(
-                &format!("{minutes} min of computer time left"),
-                what,
+                &Message::MinutesLeft(minutes).text(locale),
+                &what.text(locale),
                 urgency,
             ),
         });
@@ -344,7 +347,7 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
                 for child in &policy.children {
                     let Some(balance) = balances.get(&child.child_id) else { continue };
                     let st = children.entry(child.child_id.clone()).or_default();
-                    for action in plan(child, balance, &all, st, now) {
+                    for action in plan(child, &policy.locale, balance, &all, st, now) {
                         executor.execute(&child.child_id, action).await;
                     }
                 }
@@ -600,7 +603,7 @@ mod tests {
         let mut st = ChildState::default();
         let now = Instant::now();
         let at = |left: u64, st: &mut ChildState| {
-            kinds(&plan(&child, &balance(Some(left)), &[&s], st, now))
+            kinds(&plan(&child, "en", &balance(Some(left)), &[&s], st, now))
         };
         assert!(at(700, &mut st).is_empty());
         assert_eq!(
@@ -629,13 +632,33 @@ mod tests {
     }
 
     #[test]
+    fn messages_in_the_policys_language() {
+        let child = ChildPolicy::new("c1", vec![1001]);
+        let s = session("2", 1001);
+        let mut st = ChildState::default();
+        let actions = plan(
+            &child,
+            "sk",
+            &balance(Some(0)),
+            &[&s],
+            &mut st,
+            Instant::now(),
+        );
+        let Some(Action::Notify { notice, .. }) = actions.first() else {
+            panic!("no notification: {actions:?}");
+        };
+        assert_eq!(notice.summary, "Čas na počítači skončil");
+        assert_eq!(notice.body, "O 1 min ťa počítač odhlási.");
+    }
+
+    #[test]
     fn no_warnings_without_a_session_or_a_limit() {
         let child = ChildPolicy::new("c1", vec![1001]);
         let other = session("3", 1000);
         let mut st = ChildState::default();
         let now = Instant::now();
-        assert!(plan(&child, &balance(Some(300)), &[&other], &mut st, now).is_empty());
-        assert!(plan(&child, &balance(None), &[], &mut st, now).is_empty());
+        assert!(plan(&child, "en", &balance(Some(300)), &[&other], &mut st, now).is_empty());
+        assert!(plan(&child, "en", &balance(None), &[], &mut st, now).is_empty());
     }
 
     #[test]
@@ -646,13 +669,24 @@ mod tests {
         let t0 = Instant::now();
         let out = balance(Some(0));
         assert_eq!(
-            kinds(&plan(&child, &out, &[&s], &mut st, t0)),
+            kinds(&plan(&child, "en", &out, &[&s], &mut st, t0)),
             vec!["notify 1001 Computer time is over", "lock 2", "event limit"]
         );
-        assert!(plan(&child, &out, &[&s], &mut st, t0 + Duration::from_secs(59)).is_empty());
+        assert!(
+            plan(
+                &child,
+                "en",
+                &out,
+                &[&s],
+                &mut st,
+                t0 + Duration::from_secs(59)
+            )
+            .is_empty()
+        );
         assert_eq!(
             kinds(&plan(
                 &child,
+                "en",
                 &out,
                 &[&s],
                 &mut st,
@@ -661,7 +695,17 @@ mod tests {
             vec!["terminate 1001", "kill 1001", "event logout"]
         );
         // the ended session is still listed (not closing yet), then closing: nothing more to do
-        assert!(plan(&child, &out, &[&s], &mut st, t0 + Duration::from_secs(62)).is_empty());
+        assert!(
+            plan(
+                &child,
+                "en",
+                &out,
+                &[&s],
+                &mut st,
+                t0 + Duration::from_secs(62)
+            )
+            .is_empty()
+        );
         let closing = SessionSnapshot {
             state: "closing".into(),
             ..s.clone()
@@ -669,6 +713,7 @@ mod tests {
         assert!(
             plan(
                 &child,
+                "en",
                 &out,
                 &[&closing],
                 &mut st,
@@ -681,6 +726,7 @@ mod tests {
         assert_eq!(
             kinds(&plan(
                 &child,
+                "en",
                 &out,
                 &[&again],
                 &mut st,
@@ -692,6 +738,7 @@ mod tests {
         assert!(
             plan(
                 &child,
+                "en",
                 &out,
                 &[&again],
                 &mut st,
@@ -703,6 +750,7 @@ mod tests {
         assert_eq!(
             kinds(&plan(
                 &child,
+                "en",
                 &out,
                 &[&again, &third],
                 &mut st,
@@ -718,10 +766,11 @@ mod tests {
         let s = session("2", 1001);
         let mut st = ChildState::default();
         let t0 = Instant::now();
-        plan(&child, &balance(Some(0)), &[&s], &mut st, t0);
+        plan(&child, "en", &balance(Some(0)), &[&s], &mut st, t0);
         assert_eq!(
             kinds(&plan(
                 &child,
+                "en",
                 &balance(Some(1800)),
                 &[&s],
                 &mut st,
@@ -732,6 +781,7 @@ mod tests {
         assert!(
             plan(
                 &child,
+                "en",
                 &balance(Some(1799)),
                 &[&s],
                 &mut st,
@@ -755,24 +805,24 @@ mod tests {
         let out = balance(Some(0));
         let secs = |n| t0 + Duration::from_secs(n);
         assert_eq!(
-            kinds(&plan(&child, &out, &[&s], &mut st, t0)),
+            kinds(&plan(&child, "en", &out, &[&s], &mut st, t0)),
             vec!["notify 1001 Computer time is over", "lock 2", "event lock"]
         );
         // the desktop locks
-        assert!(plan(&child, &out, &[&locked], &mut st, secs(1)).is_empty());
+        assert!(plan(&child, "en", &out, &[&locked], &mut st, secs(1)).is_empty());
         // the child unlocks (with their password): locked again at once
         assert_eq!(
-            kinds(&plan(&child, &out, &[&s], &mut st, secs(30))),
+            kinds(&plan(&child, "en", &out, &[&s], &mut st, secs(30))),
             vec!["lock 2"]
         );
-        assert!(plan(&child, &out, &[&locked], &mut st, secs(31)).is_empty());
+        assert!(plan(&child, "en", &out, &[&locked], &mut st, secs(31)).is_empty());
 
         // a desktop that never reports locked: logged out after the timeout
         let mut st = ChildState::default();
-        plan(&child, &out, &[&s], &mut st, t0);
-        assert!(plan(&child, &out, &[&s], &mut st, secs(9)).is_empty());
+        plan(&child, "en", &out, &[&s], &mut st, t0);
+        assert!(plan(&child, "en", &out, &[&s], &mut st, secs(9)).is_empty());
         assert_eq!(
-            kinds(&plan(&child, &out, &[&s], &mut st, secs(10))),
+            kinds(&plan(&child, "en", &out, &[&s], &mut st, secs(10))),
             vec!["event lock-failed", "terminate 1001", "kill 1001"]
         );
     }
@@ -783,12 +833,12 @@ mod tests {
         let s = session("2", 1001);
         let mut st = ChildState::default();
         let t0 = Instant::now();
-        plan(&child, &balance(Some(0)), &[&s], &mut st, t0);
+        plan(&child, "en", &balance(Some(0)), &[&s], &mut st, t0);
         let tomorrow = Balance {
             day: "2026-12-25".into(),
             ..balance(Some(3600))
         };
-        assert!(plan(&child, &tomorrow, &[&s], &mut st, t0).is_empty());
+        assert!(plan(&child, "en", &tomorrow, &[&s], &mut st, t0).is_empty());
         assert_eq!(st.phase, Phase::Normal);
     }
 
@@ -802,6 +852,7 @@ mod tests {
         let mut st = ChildState::default();
         let actions = kinds(&plan(
             &child,
+            "en",
             &balance(Some(0)),
             &[&tty],
             &mut st,

@@ -3,6 +3,7 @@
 
 use chrono::Weekday;
 
+use crate::messages::Message;
 use crate::policy::{ChildPolicy, ClockTime, Policy};
 
 /// PAM services that are not a person logging in. They go through `common-account` too (cron jobs, the
@@ -28,7 +29,7 @@ pub const NOT_A_LOGIN: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
-    /// The message is shown to the child (in English for now).
+    /// The message is shown to the child, in the policy's language.
     Deny(String),
 }
 
@@ -48,18 +49,21 @@ pub fn decide(
     let Some(child) = policy.child_of_uid(uid) else {
         return Verdict::Allow;
     };
-    if let Some(message) = outside_windows(child, day, time) {
+    if let Some(message) = outside_windows(child, day, time, &policy.locale) {
         return Verdict::Deny(message);
     }
     match quota_left {
-        Some(0) => Verdict::Deny(NO_TIME_LEFT.into()),
+        Some(0) => Verdict::Deny(Message::NoTimeLeft.text(&policy.locale)),
         _ => Verdict::Allow,
     }
 }
 
-pub const NO_TIME_LEFT: &str = "No computer time left today.";
-
-fn outside_windows(child: &ChildPolicy, day: Weekday, time: ClockTime) -> Option<String> {
+fn outside_windows(
+    child: &ChildPolicy,
+    day: Weekday,
+    time: ClockTime,
+    locale: &str,
+) -> Option<String> {
     if child.windows.is_empty() || child.windows.iter().any(|w| w.contains(day, time)) {
         return None;
     }
@@ -70,21 +74,15 @@ fn outside_windows(child: &ChildPolicy, day: Weekday, time: ClockTime) -> Option
         .collect();
     today.sort_by_key(|w| w.from);
     Some(if today.is_empty() {
-        "No computer time today.".to_owned()
+        Message::NoTimeToday.text(locale)
     } else {
         let list: Vec<String> = today
             .iter()
             .map(|w| format!("{}–{}", w.from, w.to))
             .collect();
-        format!(
-            "Outside the allowed computer time. Today: {}.",
-            list.join(", ")
-        )
+        Message::OutsideWindows(&list.join(", ")).text(locale)
     })
 }
-
-/// The message when a child cannot be checked (the agent is not running) and the child's policy says fail closed.
-pub const AGENT_DOWN: &str = "FamilyLinux cannot check your computer time right now. Ask a parent.";
 
 #[cfg(test)]
 mod tests {
@@ -94,8 +92,12 @@ mod tests {
         ClockTime::try_from(s.to_string()).expect("valid time")
     }
 
+    /// The example policy, with English messages.
     fn policy() -> Policy {
-        Policy::from_json(include_str!("../../../examples/policy.json")).expect("example")
+        let mut p =
+            Policy::from_json(include_str!("../../../examples/policy.json")).expect("example");
+        p.locale = "en".into();
+        p
     }
 
     #[test]
@@ -147,7 +149,7 @@ mod tests {
         let p = policy();
         assert_eq!(
             decide(&p, 1001, "lightdm", Weekday::Mon, t("15:00"), Some(0)),
-            Verdict::Deny(NO_TIME_LEFT.into())
+            Verdict::Deny("No computer time left today.".into())
         );
         assert_eq!(
             decide(&p, 1001, "lightdm", Weekday::Mon, t("15:00"), Some(60)),
@@ -156,6 +158,16 @@ mod tests {
         assert_eq!(
             decide(&p, 1001, "cron", Weekday::Mon, t("15:00"), Some(0)),
             Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn in_the_policys_language() {
+        let mut p = policy();
+        p.locale = "sk".into();
+        assert_eq!(
+            decide(&p, 1001, "lightdm", Weekday::Mon, t("21:00"), None),
+            Verdict::Deny("Teraz nie je povolený čas na počítači. Dnes: 14:00–20:00.".into())
         );
     }
 

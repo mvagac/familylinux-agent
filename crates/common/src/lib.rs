@@ -6,6 +6,7 @@ pub mod config;
 pub mod duration;
 pub mod ipc;
 pub mod login;
+pub mod messages;
 pub mod policy;
 pub mod protocol;
 pub mod report;
