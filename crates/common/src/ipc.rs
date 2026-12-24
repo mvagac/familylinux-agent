@@ -39,6 +39,18 @@ pub struct StatusReport {
     /// Login sessions (root sees all, anyone else only their own).
     #[serde(default)]
     pub sessions: Vec<SessionStatus>,
+    /// Keyboard/mouse activity (root only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<InputStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputStatus {
+    /// Whether the agent can read the input devices (it runs as root).
+    pub access: bool,
+    pub devices: u32,
+    /// Seconds since the last input; `None` if there was none since the agent started.
+    pub idle_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,6 +121,7 @@ mod tests {
                 remaining_seconds: Some(3600),
             }],
             sessions: vec![],
+            input: None,
         });
         let line = encode(&resp);
         assert!(line.starts_with("{\"response\":\"status\""));

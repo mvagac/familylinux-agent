@@ -79,6 +79,15 @@ pub enum AgentMessage {
     },
     #[serde(rename = "tamper")]
     Tamper { kind: TamperKind, details: String },
+    /// The answer to `command.test_lock`.
+    #[serde(rename = "lock.test_result")]
+    LockTestResult {
+        child_id: String,
+        /// `None` when the child had no session to lock.
+        session_id: Option<String>,
+        worked: bool,
+        details: String,
+    },
     #[serde(rename = "grant.redeemed")]
     GrantRedeemed {
         code_id: String,
@@ -103,6 +112,10 @@ pub enum ServerMessage {
     GrantTime(GrantTime),
     #[serde(rename = "command.lock_now")]
     LockNow { child_id: String },
+    /// Lock the child's session and report whether the desktop really locked
+    /// (so the parent can choose `limitAction: lock`).
+    #[serde(rename = "command.test_lock")]
+    TestLock { child_id: String },
     #[serde(rename = "command.logout_now")]
     LogoutNow { child_id: String },
     #[serde(rename = "command.internet")]

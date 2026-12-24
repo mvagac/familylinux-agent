@@ -44,6 +44,9 @@ struct Args {
     /// Check the configuration and the policy, then exit.
     #[arg(long)]
     check: bool,
+    /// Development: follow only the input devices for this many seconds and print the activity (needs root).
+    #[arg(long, value_name = "SECONDS")]
+    probe_input: Option<u64>,
 }
 
 #[tokio::main]
@@ -75,7 +78,38 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let state = Arc::new(AgentState::new(config, policy));
-    run(state).await
+    match args.probe_input {
+        Some(seconds) => probe_input(state, seconds).await,
+        None => run(state).await,
+    }
+}
+
+/// Runs only the input tracker and prints the activity once a second.
+async fn probe_input(state: Arc<AgentState>, seconds: u64) -> anyhow::Result<()> {
+    let (shutdown_tx, shutdown) = Shutdown::channel();
+    let task = tokio::spawn(input::run(state.clone(), shutdown));
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    tick.tick().await;
+    for second in 1..=seconds {
+        tick.tick().await;
+        let s = state.input_status();
+        let idle = s
+            .idle_seconds
+            .map(|i| format!("last input {i} s ago"))
+            .unwrap_or_else(|| "no input yet".into());
+        println!(
+            "{second:>4} s  devices {:>2}  {idle}{}",
+            s.devices,
+            if s.access {
+                ""
+            } else {
+                "  (no access: run as root)"
+            }
+        );
+    }
+    let _ = shutdown_tx.send(true);
+    task.await??;
+    Ok(())
 }
 
 /// Starts every part of the agent and runs until a signal or until a part fails.

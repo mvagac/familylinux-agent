@@ -22,7 +22,7 @@ Agent modules (`crates/agent/src`):
 | `state` | shared state, shutdown signal | ✅ |
 | `sessions`, `logind` | logind over D-Bus: sessions, active/locked/idle, lock/terminate | ✅ spike done (`docs/spikes/logind.md`) |
 | `processes` | proc connector exec/exit, app matching | phase 0 spike |
-| `input` | last keyboard/mouse activity (evdev) | phase 0 spike |
+| `input` | last keyboard/mouse/touch/gamepad activity (evdev) | ✅ spike done (`docs/spikes/input.md`) |
 | `notifier` | notifications on the child's session bus | phase 0 spike |
 | `network` | nftables per child | phase 0 spike |
 | `enforcer` | warn, lock, logout, kill, PAM deny | phase 0 spike (PAM), phase 1 |
@@ -47,6 +47,8 @@ cargo run -p familylinux-agent -- --config dev/agent.toml          # the agent
 cargo run -p familylinux -- --socket target/dev/agent.sock status  # in another terminal
 cargo run -p familylinux-agent -- --config dev/agent.toml --check  # just check config + policy
 ```
+
+Input devices (needs root): `sudo ./target/debug/familylinux-agent --config dev/agent.toml --probe-input 30`
 
 Log level: `log_level` in the config, or `RUST_LOG=familylinux_agent=trace`.
 

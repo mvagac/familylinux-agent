@@ -6,10 +6,11 @@ use std::time::Instant;
 use anyhow::Context;
 use familylinux_common::VERSION;
 use familylinux_common::config::AgentConfig;
-use familylinux_common::ipc::{ChildStatus, SessionStatus, StatusReport};
+use familylinux_common::ipc::{ChildStatus, InputStatus, SessionStatus, StatusReport};
 use familylinux_common::policy::Policy;
 use tokio::sync::watch;
 
+use crate::input::InputActivity;
 use crate::sessions::{SessionMap, SessionSnapshot};
 
 pub struct AgentState {
@@ -18,6 +19,8 @@ pub struct AgentState {
     policy: RwLock<Option<Policy>>,
     /// Current login sessions, published by the session tracker.
     pub sessions: watch::Sender<SessionMap>,
+    /// Last keyboard/mouse activity, updated by the input tracker.
+    pub input: InputActivity,
 }
 
 impl AgentState {
@@ -27,6 +30,7 @@ impl AgentState {
             started: Instant::now(),
             policy: RwLock::new(policy),
             sessions: watch::Sender::new(SessionMap::new()),
+            input: InputActivity::new(),
         }
     }
 
@@ -72,6 +76,15 @@ impl AgentState {
                 .filter(|s| visible(s.uid))
                 .map(session_status)
                 .collect(),
+            input: (caller_uid == Some(0)).then(|| self.input_status()),
+        }
+    }
+
+    pub fn input_status(&self) -> InputStatus {
+        InputStatus {
+            access: self.input.has_access(),
+            devices: self.input.devices() as u32,
+            idle_seconds: self.input.idle_for().map(|d| d.as_secs()),
         }
     }
 }

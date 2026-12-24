@@ -29,6 +29,7 @@
         "safeSearch": true
       },
       "warnings": [600, 300, 60],
+      "limitAction": "lock",
       "graceSeconds": 60,
       "failClosed": true
     }

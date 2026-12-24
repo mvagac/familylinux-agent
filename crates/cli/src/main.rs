@@ -120,6 +120,17 @@ fn print_status(report: &StatusReport) {
         };
         println!("  {}: {remaining} ({login})", child.child_id);
     }
+    if let Some(input) = &report.input {
+        let idle = match input.idle_seconds {
+            Some(s) => format!("last activity {} ago", format_duration(s)),
+            None => "no activity since the agent started".into(),
+        };
+        if input.access {
+            println!("Input: {} devices, {idle}", input.devices);
+        } else {
+            println!("Input: the agent cannot read the input devices (it must run as root)");
+        }
+    }
     if !report.sessions.is_empty() {
         println!("Sessions:");
         println!(

@@ -46,12 +46,28 @@ pub struct ChildPolicy {
     /// Warn this many seconds before the time runs out.
     #[serde(default = "default_warnings")]
     pub warnings: Vec<u32>,
-    /// Seconds between locking the session and logging the child out.
+    /// What happens when the time runs out (the parent chooses after testing locking).
+    #[serde(default)]
+    pub limit_action: LimitAction,
+    /// Logout: seconds between the last warning (screen locked if possible) and logging out.
     #[serde(default = "default_grace")]
     pub grace_seconds: u32,
     /// Refuse logins when the agent cannot decide (e.g. it is not running).
     #[serde(default = "default_true")]
     pub fail_closed: bool,
+}
+
+/// What the agent does when a child's time runs out or a time window ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitAction {
+    /// Lock the screen and lock it again whenever it is unlocked. Running apps stay open.
+    /// Only works on desktops whose screen locker reacts to logind (the parent tests it first);
+    /// if locking does not take effect, the agent logs the child out instead and tells the parent.
+    Lock,
+    /// End the session and every process of the child (works on every desktop).
+    #[default]
+    Logout,
 }
 
 impl ChildPolicy {
@@ -426,6 +442,14 @@ mod tests {
         assert_eq!(child.daily_quota.for_day(Weekday::Wed), Some(7200));
         assert_eq!(child.apps[1].matcher, AppMatch::App("roblox".into()));
         assert_eq!(child.dns.mode, FilterMode::Blocklist);
+        assert_eq!(child.limit_action, LimitAction::Lock);
+    }
+
+    #[test]
+    fn limit_action_defaults_to_logout() {
+        let json = r#"{"version":1,"timezone":"UTC","children":[{"childId":"a","uids":[1001]}]}"#;
+        let policy = Policy::from_json(json).expect("valid");
+        assert_eq!(policy.children[0].limit_action, LimitAction::Logout);
     }
 
     #[test]
