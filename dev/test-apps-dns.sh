@@ -14,6 +14,10 @@
 set -u
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 [ -x target/debug/familylinux-agent ] && [ -x target/debug/familylinux ] || { echo "run cargo build first (as yourself, in agent/)"; exit 1; }
+if [ -n "$(find crates Cargo.toml Cargo.lock -newer target/debug/familylinux-agent -print -quit)" ] \
+    || [ -n "$(find crates Cargo.toml Cargo.lock -newer target/debug/familylinux -print -quit)" ]; then
+    echo "the sources are newer than the binaries: run cargo build first (as yourself, in agent/)"; exit 1
+fi
 TEST_USER=fltest
 D=/run/familylinux-test
 F="target/debug/familylinux --socket $D/agent.sock"
