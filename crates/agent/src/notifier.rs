@@ -21,9 +21,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zbus::zvariant::Value;
 
-use crate::passwd::{self, Account};
 use crate::procfs;
 use crate::state::{AgentState, Shutdown};
+use familylinux_common::accounts::{self, Account};
 
 /// The first argument that turns the agent binary into the notification helper.
 pub const HELPER_FLAG: &str = "--notify-helper";
@@ -123,7 +123,7 @@ pub async fn notify(uid: u32, notice: &Notice) -> anyhow::Result<Delivered> {
             send(uid, notice).await
         } else if own == Some(0) {
             let account =
-                passwd::by_uid(uid).with_context(|| format!("no account with uid {uid}"))?;
+                accounts::by_uid(uid).with_context(|| format!("no account with uid {uid}"))?;
             send_as(&account, notice).await
         } else {
             bail!("cannot notify uid {uid}: the agent is not running as root")

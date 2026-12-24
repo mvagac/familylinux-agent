@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use familylinux_common::config::AgentConfig;
 use familylinux_common::ipc::{self, IpcRequest, IpcResponse, StatusReport};
-use familylinux_common::paths;
-use familylinux_common::policy::InternetMode;
+use familylinux_common::login::{self, Verdict};
+use familylinux_common::policy::{InternetMode, Policy, local_now};
+use familylinux_common::{CHILD_GROUP, accounts, paths};
 
 #[derive(Parser)]
 #[command(
@@ -43,6 +45,13 @@ enum Command {
         #[arg(long, default_value = "https://familylinux.org")]
         server: String,
     },
+    /// Run by pam_exec (account stage): exit 0 allows the login, 1 refuses it and prints why.
+    #[command(hide = true)]
+    PamCheck {
+        /// Used when the agent does not answer: the policy file named in this configuration.
+        #[arg(long, default_value = paths::CONFIG_FILE)]
+        config: PathBuf,
+    },
     /// Standalone mode: turn a child's internet on or off, or back to the schedule (needs sudo).
     Internet {
         /// The child's id in the policy.
@@ -61,6 +70,9 @@ enum Internet {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(Command::PamCheck { config }) = &cli.command {
+        return pam_check(&cli.socket, config);
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -75,6 +87,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Status { json } => (IpcRequest::Status, json),
         Command::Redeem { code } => (IpcRequest::Redeem { code }, false),
         Command::Enroll { code, server } => (IpcRequest::Enroll { code, server }, false),
+        Command::PamCheck { .. } => unreachable!("handled in main"),
         Command::Internet { child, mode } => {
             let mode = match mode {
                 Internet::On => InternetMode::On,
@@ -88,7 +101,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             (request, false)
         }
     };
-    let response = ask(&cli.socket, &request)?;
+    let response = ask(&cli.socket, &request, Duration::from_secs(10))?;
     if json {
         println!("{}", serde_json::to_string_pretty(&response)?);
         return Ok(());
@@ -97,18 +110,22 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         IpcResponse::Status(report) => print_status(&report),
         IpcResponse::Ok { message } => println!("{message}"),
         IpcResponse::Error { message } => anyhow::bail!("{message}"),
+        IpcResponse::Login { allowed, message } => {
+            println!("allowed: {allowed} {}", message.unwrap_or_default());
+        }
     }
     Ok(())
 }
 
-fn ask(socket: &Path, request: &IpcRequest) -> anyhow::Result<IpcResponse> {
+fn ask(socket: &Path, request: &IpcRequest, timeout: Duration) -> anyhow::Result<IpcResponse> {
     let mut stream = UnixStream::connect(socket).with_context(|| {
         format!(
             "cannot reach the agent at {} (is familylinux-agent running?)",
             socket.display()
         )
     })?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     stream.write_all(ipc::encode(request).as_bytes())?;
     let mut line = String::new();
     BufReader::new(stream.take(ipc::MAX_LINE as u64)).read_line(&mut line)?;
@@ -117,6 +134,66 @@ fn ask(socket: &Path, request: &IpcRequest) -> anyhow::Result<IpcResponse> {
         "the agent closed the connection without answering"
     );
     serde_json::from_str(line.trim_end()).context("the agent's answer is not valid")
+}
+
+/// The PAM check (`docs/spikes/pam.md`). pam_exec passes the PAM items in the environment and shows stdout
+/// to the user (option `stdout`). Only children reach this (the PAM line checks the child group first), but it
+/// still lets in anyone who is not a child, whatever goes wrong.
+fn pam_check(socket: &Path, config: &Path) -> ExitCode {
+    let var = |name: &str| std::env::var(name).ok();
+    if var("PAM_TYPE").as_deref() != Some("account") {
+        return ExitCode::SUCCESS;
+    }
+    let Some(account) = var("PAM_USER").and_then(|user| accounts::by_name(&user)) else {
+        return ExitCode::SUCCESS;
+    };
+    if account.uid == 0 {
+        return ExitCode::SUCCESS;
+    }
+    let service = var("PAM_SERVICE").unwrap_or_default();
+    let request = IpcRequest::LoginCheck {
+        user: account.name.clone(),
+        service: service.clone(),
+    };
+    let verdict = match ask(socket, &request, Duration::from_secs(3)) {
+        Ok(IpcResponse::Login { allowed: true, .. }) => Verdict::Allow,
+        Ok(IpcResponse::Login {
+            allowed: false,
+            message,
+        }) => Verdict::Deny(message.unwrap_or_else(|| "Not allowed now.".into())),
+        _ => without_agent(config, &account, &service),
+    };
+    match verdict {
+        Verdict::Allow => ExitCode::SUCCESS,
+        Verdict::Deny(message) => {
+            println!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The agent did not answer: decide from the policy file. A child whose policy says fail closed is refused.
+fn without_agent(config: &Path, account: &accounts::Account, service: &str) -> Verdict {
+    if login::NOT_A_LOGIN.contains(&service) {
+        return Verdict::Allow;
+    }
+    let policy = AgentConfig::load_or_default(config)
+        .ok()
+        .and_then(|(config, _)| config.policy_file)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| Policy::from_json(&text).ok());
+    match policy {
+        Some(policy) => match policy.child_of_uid(account.uid) {
+            Some(child) if child.fail_closed => Verdict::Deny(login::AGENT_DOWN.into()),
+            Some(_) => {
+                let (day, time) = local_now();
+                login::decide(&policy, account.uid, service, day, time)
+            }
+            None => Verdict::Allow,
+        },
+        None if accounts::in_group(account, CHILD_GROUP) => Verdict::Deny(login::AGENT_DOWN.into()),
+        None => Verdict::Allow,
+    }
 }
 
 fn print_status(report: &StatusReport) {

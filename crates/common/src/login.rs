@@ -1,0 +1,138 @@
+//! Whether a child may log in now (the PAM check, `docs/spikes/pam.md`). The agent decides, using the policy
+//! and its live state; the PAM helper uses the policy alone when the agent does not answer.
+
+use chrono::Weekday;
+
+use crate::policy::{ChildPolicy, ClockTime, Policy};
+
+/// PAM services that are not a person logging in. They go through `common-account` too (cron jobs, the
+/// user's systemd instance, sudo, …) and are never refused.
+pub const NOT_A_LOGIN: &[&str] = &[
+    "cron",
+    "atd",
+    "systemd-user",
+    "sudo",
+    "sudo-i",
+    "polkit-1",
+    "runuser",
+    "runuser-l",
+    "cups",
+    "ppp",
+    "passwd",
+    "chfn",
+    "chsh",
+    "chpasswd",
+    "newusers",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Allow,
+    /// The message is shown to the child (in English for now).
+    Deny(String),
+}
+
+/// What the policy alone says about `uid` logging in through `service` at this local time.
+pub fn decide(policy: &Policy, uid: u32, service: &str, day: Weekday, time: ClockTime) -> Verdict {
+    if NOT_A_LOGIN.contains(&service) {
+        return Verdict::Allow;
+    }
+    match policy.child_of_uid(uid) {
+        Some(child) => outside_windows(child, day, time).map_or(Verdict::Allow, Verdict::Deny),
+        None => Verdict::Allow,
+    }
+}
+
+fn outside_windows(child: &ChildPolicy, day: Weekday, time: ClockTime) -> Option<String> {
+    if child.windows.is_empty() || child.windows.iter().any(|w| w.contains(day, time)) {
+        return None;
+    }
+    let mut today: Vec<_> = child
+        .windows
+        .iter()
+        .filter(|w| w.days.contains(day))
+        .collect();
+    today.sort_by_key(|w| w.from);
+    Some(if today.is_empty() {
+        "No computer time today.".to_owned()
+    } else {
+        let list: Vec<String> = today
+            .iter()
+            .map(|w| format!("{}–{}", w.from, w.to))
+            .collect();
+        format!(
+            "Outside the allowed computer time. Today: {}.",
+            list.join(", ")
+        )
+    })
+}
+
+/// The message when a child cannot be checked (the agent is not running) and the child's policy says fail closed.
+pub const AGENT_DOWN: &str = "FamilyLinux cannot check your computer time right now. Ask a parent.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> ClockTime {
+        ClockTime::try_from(s.to_string()).expect("valid time")
+    }
+
+    fn policy() -> Policy {
+        Policy::from_json(include_str!("../../../examples/policy.json")).expect("example")
+    }
+
+    #[test]
+    fn windows() {
+        let p = policy();
+        assert_eq!(
+            decide(&p, 1001, "lightdm", Weekday::Mon, t("15:00")),
+            Verdict::Allow
+        );
+        assert_eq!(
+            decide(&p, 1001, "lightdm", Weekday::Mon, t("21:00")),
+            Verdict::Deny("Outside the allowed computer time. Today: 14:00–20:00.".into())
+        );
+        assert_eq!(
+            decide(&p, 1001, "login", Weekday::Sat, t("07:00")),
+            Verdict::Deny("Outside the allowed computer time. Today: 08:00–21:00.".into())
+        );
+    }
+
+    #[test]
+    fn not_a_login_or_not_a_child() {
+        let p = policy();
+        assert_eq!(
+            decide(&p, 1001, "cron", Weekday::Mon, t("23:00")),
+            Verdict::Allow
+        );
+        assert_eq!(
+            decide(&p, 1001, "systemd-user", Weekday::Mon, t("23:00")),
+            Verdict::Allow
+        );
+        assert_eq!(
+            decide(&p, 1000, "lightdm", Weekday::Mon, t("23:00")),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn no_windows_means_any_time() {
+        let mut p = policy();
+        p.children[0].windows.clear();
+        assert_eq!(
+            decide(&p, 1001, "sshd", Weekday::Mon, t("03:00")),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn a_day_without_windows() {
+        let mut p = policy();
+        p.children[0].windows.truncate(1);
+        assert_eq!(
+            decide(&p, 1001, "lightdm", Weekday::Sun, t("12:00")),
+            Verdict::Deny("No computer time today.".into())
+        );
+    }
+}

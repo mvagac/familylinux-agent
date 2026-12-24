@@ -6,12 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use familylinux_common::accounts;
 use familylinux_common::ipc::{self, IpcRequest, IpcResponse, MAX_LINE};
-use familylinux_common::policy::InternetMode;
+use familylinux_common::login::{self, Verdict};
+use familylinux_common::policy::{InternetMode, local_now};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tracing::{debug, info, warn};
 
+use crate::procfs;
 use crate::state::{AgentState, Shutdown};
 
 /// A client that sends nothing for this long is disconnected.
@@ -107,6 +110,14 @@ fn respond(state: &AgentState, caller_uid: Option<u32>, request: IpcRequest) -> 
             message: "enrolling needs root: run it with sudo".into(),
         },
         IpcRequest::Enroll { .. } => not_yet("enrollment comes in phase 2"),
+        IpcRequest::LoginCheck { .. }
+            if caller_uid != Some(0) && caller_uid != procfs::own_uid() =>
+        {
+            IpcResponse::Error {
+                message: "login checks are for the PAM helper (root)".into(),
+            }
+        }
+        IpcRequest::LoginCheck { user, service } => login_check(state, &user, &service),
         IpcRequest::SetInternet { .. } if caller_uid != Some(0) => IpcResponse::Error {
             message: "changing the policy needs root: run it with sudo".into(),
         },
@@ -137,6 +148,35 @@ fn kind(request: &IpcRequest) -> &'static str {
         IpcRequest::Redeem { .. } => "redeem",
         IpcRequest::Enroll { .. } => "enroll",
         IpcRequest::SetInternet { .. } => "set_internet",
+        IpcRequest::LoginCheck { .. } => "login_check",
+    }
+}
+
+/// The policy's time windows; the remaining quota is added when the accountant exists (phase 1).
+fn login_check(state: &AgentState, user: &str, service: &str) -> IpcResponse {
+    let (Some(account), Some(policy)) = (accounts::by_name(user), state.policy()) else {
+        return IpcResponse::Login {
+            allowed: true,
+            message: None,
+        };
+    };
+    let (day, time) = local_now();
+    let verdict = login::decide(&policy, account.uid, service, day, time);
+    match verdict {
+        Verdict::Allow => {
+            debug!(user, service, "login allowed");
+            IpcResponse::Login {
+                allowed: true,
+                message: None,
+            }
+        }
+        Verdict::Deny(message) => {
+            info!(user, service, reason = %message, "login refused");
+            IpcResponse::Login {
+                allowed: false,
+                message: Some(message),
+            }
+        }
     }
 }
 

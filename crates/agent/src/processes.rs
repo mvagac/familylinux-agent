@@ -328,7 +328,7 @@ impl Tracker {
 
 /// Home directories of the followed users, for their own `.desktop` files.
 fn homes(users: &Users) -> Vec<PathBuf> {
-    crate::passwd::accounts()
+    familylinux_common::accounts::accounts()
         .into_iter()
         .filter(|a| users.contains(a.uid))
         .map(|a| a.home)

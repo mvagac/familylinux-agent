@@ -26,14 +26,26 @@ pub enum IpcRequest {
         child_id: String,
         mode: InternetMode,
     },
+    /// From the PAM helper: may this user log in now through this PAM service (root only)?
+    LoginCheck { user: String, service: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "response", rename_all = "snake_case")]
 pub enum IpcResponse {
     Status(StatusReport),
-    Ok { message: String },
-    Error { message: String },
+    Ok {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+    /// The answer to `LoginCheck`; the message is shown to the child.
+    Login {
+        allowed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -43,4 +43,6 @@ assets = [
     ["../../packaging/agent.toml", "etc/familylinux/agent.toml", "644"],
     ["../../packaging/familylinux-agent.service", "usr/lib/systemd/system/", "644"],
     ["../../examples/policy.json", "usr/share/doc/familylinux-agent/examples/", "644"],
+    # inactive until `pam-auth-update --enable familylinux` (no maintainer scripts yet)
+    ["../../packaging/pam-config", "usr/share/pam-configs/familylinux", "644"],
 ]

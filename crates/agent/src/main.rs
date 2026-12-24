@@ -11,7 +11,6 @@ mod ipc;
 mod logind;
 mod network;
 mod notifier;
-mod passwd;
 mod proc_events;
 mod processes;
 mod procfs;

@@ -23,8 +23,9 @@ Agent modules (`crates/agent/src`):
 | `sessions`, `logind` | logind over D-Bus: sessions, active/locked/idle, lock/terminate | ✅ spike done (`docs/spikes/logind.md`) |
 | `processes`, `proc_events`, `procfs`, `apps` | kernel process events, `/proc`, app identification | ✅ spike done (`docs/spikes/processes.md`) |
 | `input` | last keyboard/mouse/touch/gamepad activity (evdev) | ✅ spike done (`docs/spikes/input.md`) |
-| `notifier`, `passwd` | notifications on the child's session bus (a helper running as the child) | ✅ spike done (`docs/spikes/notifier.md`) |
-| `enforcer` | warn, lock, logout, kill, PAM deny | phase 0 spike (PAM), phase 1 |
+| `notifier` | notifications on the child's session bus (a helper running as the child) | ✅ spike done (`docs/spikes/notifier.md`) |
+| `enforcer` | warn, lock, logout, kill | phase 1 |
+| `familylinux pam-check`, `login` (common) | PAM login check | ✅ spike done (`docs/spikes/pam.md`) |
 | `accounting` | screen-time counting, ledger | phase 1 |
 | `store` | SQLite | phase 1 |
 | `network`, `dns`, `dnsmsg` | nftables rules per child, DNS proxy | ✅ spike done (`docs/spikes/network.md`) |
@@ -56,6 +57,9 @@ Test notification on a user's desktop (root, or your own uid): `./target/debug/f
 DNS proxy of the first child (works without root): `dig @127.0.0.1 -p 5301 tiktok.com`.
 Firewall rules: `./target/debug/familylinux-agent --config dev/agent.toml --print-ruleset`; with the agent
 running as root, `sudo dev/test-network.sh` tests everything as uid 1001.
+
+Login check (PAM): `PAM_TYPE=account PAM_USER=<user> PAM_SERVICE=lightdm ./target/debug/familylinux --socket target/dev/agent.sock pam-check --config dev/agent.toml`;
+the real PAM test (root, `pamtester`): `sudo dev/test-pam.sh`.
 
 Input devices (needs root): `sudo ./target/debug/familylinux-agent --config dev/agent.toml --probe-input 30`
 
