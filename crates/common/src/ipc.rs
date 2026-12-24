@@ -23,6 +23,8 @@ pub enum IpcRequest {
     Redeem { code: String },
     /// Register this computer with the server (root only).
     Enroll { code: String, server: String },
+    /// Forget the server: the computer runs standalone again (root only).
+    Unenroll,
     /// The current policy (root only).
     GetPolicy,
     /// Standalone mode: replace the policy (root only). Refused unless `base_version` is the current version
@@ -108,6 +110,12 @@ pub struct StatusReport {
     pub agent_version: String,
     pub server_url: Option<String>,
     pub enrolled: bool,
+    /// Connected to the server right now.
+    #[serde(default)]
+    pub server_connected: bool,
+    /// Why the last connection attempt failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_error: Option<String>,
     pub policy_version: Option<u64>,
     pub uptime_seconds: u64,
     /// The family's time zone (the policy's, or the computer's without a policy) and its date today.
@@ -238,6 +246,8 @@ mod tests {
             agent_version: "0.1.0".into(),
             server_url: None,
             enrolled: false,
+            server_connected: false,
+            server_error: None,
             policy_version: Some(42),
             uptime_seconds: 5,
             timezone: "Europe/Bratislava".into(),

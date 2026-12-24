@@ -49,6 +49,8 @@ pub struct AgentState {
     dns_log_rx: Mutex<Option<mpsc::Receiver<DnsHit>>>,
     /// Lock, logout and lock tests asked for over the socket.
     pub commands: mpsc::Sender<Command>,
+    /// The server connection (`None` credentials: standalone).
+    pub uplink: crate::uplink::Uplink,
     commands_rx: Mutex<Option<mpsc::Receiver<Command>>>,
 }
 
@@ -81,6 +83,7 @@ impl AgentState {
             dns_log_rx: Mutex::new(Some(dns_log_rx)),
             commands,
             commands_rx: Mutex::new(Some(commands_rx)),
+            uplink: crate::uplink::Uplink::new(None),
         }
     }
 
@@ -197,10 +200,17 @@ impl AgentState {
                     .collect()
             })
             .unwrap_or_default();
+        let credentials = self.uplink.credentials.borrow().clone();
+        let link = self.uplink.status.borrow().clone();
         StatusReport {
             agent_version: VERSION.into(),
-            server_url: self.config.server_url.clone(),
-            enrolled: false,
+            server_url: credentials
+                .as_ref()
+                .map(|c| c.server.clone())
+                .or_else(|| self.config.server_url.clone()),
+            enrolled: credentials.is_some(),
+            server_connected: link.connected,
+            server_error: link.error,
             policy_version: policy.map(|p| p.version),
             uptime_seconds: self.started.elapsed().as_secs(),
             timezone: familylinux_common::clock::zone_name(),

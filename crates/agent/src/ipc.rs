@@ -135,7 +135,16 @@ async fn respond(state: &AgentState, caller_uid: Option<u32>, request: IpcReques
         },
         IpcRequest::LoginCheck { user, service } => login_check(state, &user, &service),
         _ if !root => error("this needs root: run it with sudo"),
-        IpcRequest::Enroll { .. } => not_yet("enrollment comes in phase 2"),
+        IpcRequest::Enroll { code, server } => {
+            match crate::uplink::enroll(state, &code, &server).await {
+                Ok(message) => IpcResponse::Ok { message },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
+        IpcRequest::Unenroll => match crate::uplink::unenroll(state) {
+            Ok(message) => IpcResponse::Ok { message },
+            Err(message) => IpcResponse::Error { message },
+        },
         IpcRequest::GetPolicy => IpcResponse::Policy {
             policy: state.policy(),
         },
@@ -288,6 +297,7 @@ fn kind(request: &IpcRequest) -> &'static str {
         IpcRequest::Status => "status",
         IpcRequest::Redeem { .. } => "redeem",
         IpcRequest::Enroll { .. } => "enroll",
+        IpcRequest::Unenroll => "unenroll",
         IpcRequest::GetPolicy => "get_policy",
         IpcRequest::SetPolicy { .. } => "set_policy",
         IpcRequest::Grant { .. } => "grant",

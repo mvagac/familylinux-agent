@@ -168,10 +168,14 @@ enum Command {
     Redeem { code: String },
     /// Connect this computer to the website (needs sudo). The code is shown on the website.
     Enroll {
+        /// The pairing code, e.g. ABCD-EFGH
         code: String,
+        /// The website (http only for localhost, in development)
         #[arg(long, default_value = "https://familylinux.org")]
         server: String,
     },
+    /// Disconnect this computer from the website: it runs standalone again (needs sudo).
+    Unenroll,
     /// Run by pam_exec (account stage): exit 0 allows the login, 1 refuses it and prints why.
     #[command(hide = true)]
     PamCheck {
@@ -471,6 +475,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Redeem { code } => ok(ask(socket, &IpcRequest::Redeem { code })?)?,
         Command::Enroll { code, server } => ok(ask(socket, &IpcRequest::Enroll { code, server })?)?,
+        Command::Unenroll => ok(ask(socket, &IpcRequest::Unenroll)?)?,
         Command::PamCheck { .. } => unreachable!("handled in main"),
     }
     Ok(())
@@ -1520,7 +1525,11 @@ fn without_agent(config: &Path, account: &accounts::Account, service: &str) -> V
 
 fn print_status(report: &StatusReport) {
     let mode = match &report.server_url {
-        Some(url) if report.enrolled => format!("connected to {url}"),
+        Some(url) if report.enrolled && report.server_connected => format!("connected to {url}"),
+        Some(url) if report.enrolled => match &report.server_error {
+            Some(error) => format!("enrolled with {url}, not connected ({error})"),
+            None => format!("enrolled with {url}, connecting"),
+        },
         Some(url) => format!("not enrolled yet with {url}"),
         None => "standalone".into(),
     };

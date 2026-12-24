@@ -22,7 +22,6 @@ use std::time::Duration;
 
 use anyhow::Context;
 use familylinux_common::clock;
-use familylinux_common::config::AgentConfig;
 use familylinux_common::policy::{ChildPolicy, FilterMode, InternetPolicy, Upstream};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -357,8 +356,22 @@ fn system_resolvers() -> Vec<SocketAddr> {
         .collect()
 }
 
-fn server_host(config: &AgentConfig) -> Option<String> {
-    let url = config.server_url.as_deref()?;
+/// The server's host name, allowed even by a whitelist (the enrolled server, or the configured one).
+fn server_host(state: &AgentState) -> Option<String> {
+    let enrolled = state
+        .uplink
+        .credentials
+        .borrow()
+        .as_ref()
+        .map(|c| c.server.clone());
+    host_of(
+        enrolled
+            .or_else(|| state.config.server_url.clone())?
+            .as_str(),
+    )
+}
+
+fn host_of(url: &str) -> Option<String> {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let host = rest.split(['/', ':']).next()?;
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
@@ -405,7 +418,7 @@ async fn start(
     let proxy = Arc::new(ChildProxy {
         state: state.clone(),
         child_id: child.child_id.clone(),
-        filter: Filter::new(child, server_host(&state.config).as_deref()),
+        filter: Filter::new(child, server_host(state).as_deref()),
         internet: child.internet.clone(),
         upstream,
         in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
@@ -574,13 +587,10 @@ mod tests {
 
     #[test]
     fn server_hosts() {
-        let config = |url: &str| AgentConfig {
-            server_url: Some(url.into()),
-            ..AgentConfig::default()
-        };
         assert_eq!(
-            server_host(&config("https://FamilyLinux.org:8443/x")),
+            host_of("https://FamilyLinux.org:8443/x"),
             Some("familylinux.org".into())
         );
+        assert_eq!(host_of("http://localhost"), Some("localhost".into()));
     }
 }
