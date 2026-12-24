@@ -7,8 +7,8 @@
 //! untrusted (the child can ptrace a process with its uid): it is size-limited and only used for logging
 //! and for the id of the notification to replace.
 //!
-//! Not implemented yet: the enforcer does not send warnings yet, and there is no fallback when no
-//! notification server runs (a message on the session's TTY): phase 1.
+//! Not implemented yet: the enforcer does not send warnings yet. Desktops without a notification server get
+//! none (no fallback, by decision: parents choose a supported desktop, ADR-014).
 
 use std::collections::HashMap;
 use std::path::Path;
