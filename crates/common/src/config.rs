@@ -9,11 +9,11 @@ use crate::paths;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentConfig {
-    /// The backend, e.g. `https://familylinux.org`. Without it the agent runs standalone
-    /// and takes its policy from `policy_file`.
+    /// Old setting, kept so that existing files still load: the server now comes from `familylinux enroll`
+    /// (`server.json` in the state directory). Only its host is still allowed by DNS whitelists.
     pub server_url: Option<String>,
-    /// The local policy, used in standalone mode. Without a server it defaults to
-    /// `/etc/familylinux/policy.json` (see [`AgentConfig::policy_path`]).
+    /// The policy file: written by `familylinux` commands when standalone, and with the policy from the server
+    /// once enrolled (so it holds when the agent starts offline). Default `/etc/familylinux/policy.json`.
     pub policy_file: Option<PathBuf>,
     /// Where the agent keeps its database and credentials (root only).
     pub state_dir: PathBuf,
@@ -56,13 +56,11 @@ pub enum ConfigError {
 }
 
 impl AgentConfig {
-    /// The policy file: the configured one, or the default when the agent runs standalone.
-    pub fn policy_path(&self) -> Option<PathBuf> {
-        match (&self.policy_file, &self.server_url) {
-            (Some(path), _) => Some(path.clone()),
-            (None, None) => Some(PathBuf::from(paths::POLICY_FILE)),
-            (None, Some(_)) => None,
-        }
+    /// The policy file: the configured one, or the default.
+    pub fn policy_path(&self) -> PathBuf {
+        self.policy_file
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(paths::POLICY_FILE))
     }
 
     pub fn parse(text: &str, path: &Path) -> Result<Self, ConfigError> {
@@ -121,16 +119,13 @@ mod tests {
     }
 
     #[test]
-    fn standalone_uses_the_default_policy_file() {
+    fn the_default_policy_file() {
         let mut config = AgentConfig::default();
-        assert_eq!(
-            config.policy_path(),
-            Some(PathBuf::from(paths::POLICY_FILE))
-        );
+        assert_eq!(config.policy_path(), PathBuf::from(paths::POLICY_FILE));
         config.server_url = Some("https://familylinux.org".into());
-        assert_eq!(config.policy_path(), None);
+        assert_eq!(config.policy_path(), PathBuf::from(paths::POLICY_FILE));
         config.policy_file = Some("/tmp/p.json".into());
-        assert_eq!(config.policy_path(), Some(PathBuf::from("/tmp/p.json")));
+        assert_eq!(config.policy_path(), PathBuf::from("/tmp/p.json"));
     }
 
     #[test]

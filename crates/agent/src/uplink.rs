@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use familylinux_common::ipc::{ChildAction, IpcRequest, IpcResponse};
+use familylinux_common::policy::Policy;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest, http};
 use tracing::{debug, info, warn};
 
@@ -350,7 +352,7 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
                 backoff = BACKOFF_MIN;
                 continue;
             }
-            outcome = session(&state, &credentials) => outcome,
+            outcome = session(state.clone(), &credentials) => outcome,
         };
         if started.elapsed() > Duration::from_secs(60) {
             backoff = BACKOFF_MIN;
@@ -439,7 +441,7 @@ impl Failure {
     }
 }
 
-async fn session(state: &AgentState, credentials: &Credentials) -> Result<(), Failure> {
+async fn session(state: Arc<AgentState>, credentials: &Credentials) -> Result<(), Failure> {
     let mut request = socket_url(&credentials.server)
         .into_client_request()
         .map_err(|e| format!("invalid server address: {e}"))?;
@@ -475,8 +477,10 @@ async fn session(state: &AgentState, credentials: &Credentials) -> Result<(), Fa
         error: None,
     });
     let started = Instant::now();
+    // answers to the server (policy and command results), from tasks running the commands
+    let (replies, mut outgoing) = mpsc::channel::<(&'static str, Value)>(16);
     socket
-        .send(Message::text(envelope("hello", hello(state), started)))
+        .send(Message::text(envelope("hello", hello(&state), started)))
         .await
         .map_err(|e| format!("connection lost: {e}"))?;
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
@@ -489,7 +493,13 @@ async fn session(state: &AgentState, credentials: &Credentials) -> Result<(), Fa
                     return Err("the server stopped answering".into());
                 }
                 socket
-                    .send(Message::text(envelope("heartbeat", heartbeat_payload(state), started)))
+                    .send(Message::text(envelope("heartbeat", heartbeat_payload(&state), started)))
+                    .await
+                    .map_err(|e| format!("connection lost: {e}"))?;
+            }
+            Some((kind, payload)) = outgoing.recv() => {
+                socket
+                    .send(Message::text(envelope(kind, payload, started)))
                     .await
                     .map_err(|e| format!("connection lost: {e}"))?;
             }
@@ -498,7 +508,7 @@ async fn session(state: &AgentState, credentials: &Credentials) -> Result<(), Fa
                 match message {
                     None => return Ok(()),
                     Some(Err(e)) => return Err(format!("connection lost: {e}").into()),
-                    Some(Ok(Message::Text(text))) => received(text.as_str()),
+                    Some(Ok(Message::Text(text))) => received(&state, text.as_str(), &replies),
                     Some(Ok(Message::Close(frame))) => {
                         let reason = frame.map(|f| f.reason.to_string()).unwrap_or_default();
                         return if reason == "removed" {
@@ -515,21 +525,97 @@ async fn session(state: &AgentState, credentials: &Credentials) -> Result<(), Fa
     }
 }
 
-/// A message from the server. Phase 2b knows only `ack`; the rest comes with remote control (2c).
-fn received(text: &str) {
+/// A message from the server: the policy, a command, or an ack. Anything else is ignored: the server never sends
+/// code, and the agent does only what these messages name (`docs/protocol.md`).
+fn received(state: &Arc<AgentState>, text: &str, replies: &mpsc::Sender<(&'static str, Value)>) {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         warn!("invalid message from the server");
         return;
     };
+    let payload = message.get("payload").cloned().unwrap_or(Value::Null);
     match message.get("type").and_then(Value::as_str) {
         Some("ack") => {
-            let server_time = message
-                .pointer("/payload/serverTime")
-                .and_then(|v| v.as_str());
+            let server_time = payload.get("serverTime").and_then(Value::as_str);
             debug!(server_time, "ack");
+        }
+        Some("policy.update") => {
+            let version = payload.get("version").and_then(Value::as_u64);
+            let result = serde_json::from_value::<Policy>(payload)
+                .map_err(|e| format!("invalid policy: {e}"))
+                .and_then(|policy| state.apply_server_policy(policy));
+            let reply = match result {
+                Ok(()) => {
+                    info!(version, "policy from the server applied");
+                    json!({"version": version, "ok": true})
+                }
+                Err(error) => {
+                    warn!(version, "policy from the server refused: {error}");
+                    json!({"version": version, "ok": false, "error": error})
+                }
+            };
+            let _ = replies.try_send(("policy.result", reply));
+        }
+        Some(kind) if kind.starts_with("command.") => {
+            let command_id = payload
+                .get("commandId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let request = command_request(kind, &payload);
+            let (state, replies) = (state.clone(), replies.clone());
+            // commands may take seconds (a lock test): the connection keeps going meanwhile
+            tokio::spawn(async move {
+                let (ok, text) = match request {
+                    Ok(request) => match crate::ipc::execute(&state, request).await {
+                        IpcResponse::Ok { message } => (true, message),
+                        IpcResponse::Error { message } => (false, message),
+                        other => (false, format!("unexpected answer: {other:?}")),
+                    },
+                    Err(error) => (false, error),
+                };
+                info!(command = command_id, ok, "command from the server: {text}");
+                let reply = json!({"commandId": command_id, "ok": ok, "message": text});
+                let _ = replies.send(("command.result", reply)).await;
+            });
         }
         other => warn!(kind = other, "unknown message from the server, ignored"),
     }
+}
+
+/// The server's command as the request the CLI would send (the same checks and the same code).
+fn command_request(kind: &str, payload: &Value) -> Result<IpcRequest, String> {
+    let child_id = payload
+        .get("childId")
+        .and_then(Value::as_str)
+        .ok_or("the command names no child")?
+        .to_owned();
+    Ok(match kind {
+        "command.grant_time" => IpcRequest::Grant {
+            child_id,
+            seconds: payload
+                .get("seconds")
+                .and_then(Value::as_i64)
+                .ok_or("grant_time without seconds")?,
+        },
+        "command.lock_now" => IpcRequest::Act {
+            child_id,
+            action: ChildAction::Lock,
+        },
+        "command.logout_now" => IpcRequest::Act {
+            child_id,
+            action: ChildAction::Logout,
+        },
+        "command.test_lock" => IpcRequest::TestLock { child_id },
+        "command.message" => IpcRequest::Message {
+            child_id,
+            text: payload
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or("message without text")?
+                .to_owned(),
+        },
+        other => return Err(format!("unknown command {other}")),
+    })
 }
 
 fn envelope(kind: &str, payload: Value, started: Instant) -> String {
@@ -693,6 +779,30 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(load_credentials(&dir), Some(c));
         std::fs::remove_dir_all(&dir).expect("test");
+    }
+
+    #[test]
+    fn server_commands_become_cli_requests() {
+        let grant = json!({"commandId": "c1", "childId": "anna", "seconds": 1800});
+        assert_eq!(
+            command_request("command.grant_time", &grant),
+            Ok(IpcRequest::Grant {
+                child_id: "anna".into(),
+                seconds: 1800
+            })
+        );
+        let child = json!({"childId": "anna"});
+        assert_eq!(
+            command_request("command.logout_now", &child),
+            Ok(IpcRequest::Act {
+                child_id: "anna".into(),
+                action: ChildAction::Logout
+            })
+        );
+        assert!(command_request("command.grant_time", &child).is_err());
+        assert!(command_request("command.message", &child).is_err());
+        assert!(command_request("command.run", &child).is_err());
+        assert!(command_request("command.lock_now", &json!({})).is_err());
     }
 
     #[test]

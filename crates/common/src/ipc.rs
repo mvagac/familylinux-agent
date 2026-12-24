@@ -175,6 +175,9 @@ pub struct SessionStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChildStatus {
     pub child_id: String,
+    /// The name from the website, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub uids: Vec<u32>,
     pub logged_in: bool,
     /// The screen time left now: the smaller of the quota left and the time until the current window ends.
@@ -254,6 +257,7 @@ mod tests {
             today: "2026-12-24".into(),
             children: vec![ChildStatus {
                 child_id: "c1".into(),
+                name: None,
                 uids: vec![1001],
                 logged_in: true,
                 remaining_seconds: Some(3600),

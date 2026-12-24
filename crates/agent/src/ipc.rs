@@ -119,7 +119,52 @@ async fn serve(state: Arc<AgentState>, stream: UnixStream) {
     }
 }
 
-async fn respond(state: &AgentState, caller_uid: Option<u32>, request: IpcRequest) -> IpcResponse {
+/// A request from the server (enrolled): handled as root's, with the same checks as from the CLI.
+pub async fn execute(state: &AgentState, request: IpcRequest) -> IpcResponse {
+    respond(state, Some(0), request).await
+}
+
+/// Commands name a child by id or by name (from the website); inside, the id is used, and the answer shows the name.
+async fn respond(
+    state: &AgentState,
+    caller_uid: Option<u32>,
+    mut request: IpcRequest,
+) -> IpcResponse {
+    let Some(named) = request_child(&mut request) else {
+        return respond_as(state, caller_uid, request).await;
+    };
+    let Some(child) = state.policy().and_then(|p| p.child(named).cloned()) else {
+        return respond_as(state, caller_uid, request).await;
+    };
+    let (id, label) = (child.child_id.clone(), child.label().to_owned());
+    *named = id.clone();
+    let mut response = respond_as(state, caller_uid, request).await;
+    if label != id
+        && let IpcResponse::Ok { message } | IpcResponse::Error { message } = &mut response
+    {
+        *message = message.replace(&id, &label);
+    }
+    response
+}
+
+/// The child a request names, if any.
+fn request_child(request: &mut IpcRequest) -> Option<&mut String> {
+    match request {
+        IpcRequest::Grant { child_id, .. }
+        | IpcRequest::Act { child_id, .. }
+        | IpcRequest::TestLock { child_id }
+        | IpcRequest::Message { child_id, .. }
+        | IpcRequest::Learn { child_id, .. } => Some(child_id),
+        IpcRequest::Report { child_id, .. } => child_id.as_mut(),
+        _ => None,
+    }
+}
+
+async fn respond_as(
+    state: &AgentState,
+    caller_uid: Option<u32>,
+    request: IpcRequest,
+) -> IpcResponse {
     // only the kind: codes are secrets and stay out of the logs
     debug!(?caller_uid, request = kind(&request), "request");
     // the agent's own uid counts as root: the same as root in production, the developer in development

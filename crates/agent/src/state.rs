@@ -121,15 +121,14 @@ impl AgentState {
     /// `base_version` must be the current version (`None`: no policy yet), so that an edit made from an older
     /// copy is refused. Returns the new version. The change is kept only if it validates and is saved.
     pub fn set_policy(&self, mut policy: Policy, base_version: Option<u64>) -> Result<u64, String> {
-        if self.config.server_url.is_some() {
-            return Err(
-                "this computer is managed by the server: change the policy on the website".into(),
-            );
+        if let Some(server) = self.uplink.credentials.borrow().as_ref() {
+            return Err(format!(
+                "this computer is managed by {}: change the rules on the website \
+                 (or disconnect it with `sudo familylinux unenroll`)",
+                server.server
+            ));
         }
-        let path = self
-            .config
-            .policy_path()
-            .ok_or("no policy file in the configuration")?;
+        let path = self.config.policy_path();
         let mut guard = self.policy.write().unwrap_or_else(|e| e.into_inner());
         let current = guard.as_ref().map(|p| p.version);
         if current != base_version {
@@ -150,6 +149,25 @@ impl AgentState {
         Ok(version)
     }
 
+    /// Enrolled: the policy from the server replaces the local one as it is (the server owns the version, which
+    /// may be lower than a local one). Saved to the policy file too, so it holds when the agent starts offline.
+    /// The same policy again changes nothing.
+    pub fn apply_server_policy(&self, policy: Policy) -> Result<(), String> {
+        policy.validate().map_err(|e| e.to_string())?;
+        let mut guard = self.policy.write().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref() == Some(&policy) {
+            return Ok(());
+        }
+        let path = self.config.policy_path();
+        save_atomically(&path, &policy.to_json())
+            .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        familylinux_common::clock::set_zone(Some(&policy.timezone));
+        *guard = Some(policy);
+        drop(guard);
+        self.policy_changes.send_modify(|n| *n += 1);
+        Ok(())
+    }
+
     /// The status for a caller: root sees every child, anyone else only the child with their uid.
     pub fn status_report(&self, caller_uid: Option<u32>) -> StatusReport {
         let policy = self.policy();
@@ -166,6 +184,7 @@ impl AgentState {
                         let balance = balances.get(&c.child_id);
                         ChildStatus {
                             child_id: c.child_id.clone(),
+                            name: c.name.clone(),
                             uids: c.uids.clone(),
                             logged_in: sessions
                                 .values()
@@ -277,9 +296,7 @@ pub fn lock_test_key(child_id: &str) -> String {
 
 /// Reads the policy file. A missing file is no policy (a fresh install, before `familylinux init`).
 pub fn load_local_policy(config: &AgentConfig) -> anyhow::Result<Option<Policy>> {
-    let Some(path) = config.policy_path() else {
-        return Ok(None);
-    };
+    let path = config.policy_path();
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

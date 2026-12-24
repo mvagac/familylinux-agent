@@ -852,7 +852,7 @@ fn app_command(socket: &Path, action: AppCommand) -> anyhow::Result<()> {
             let policy = get_policy(socket)?
                 .context("there is no policy yet: run `sudo familylinux init`")?;
             for c in &policy.children {
-                out!("{} ({})", c.child_id, logins(&c.uids));
+                out!("{} ({})", c.label(), logins(&c.uids));
                 if c.apps.is_empty() {
                     out!("  no app rules");
                 }
@@ -1016,7 +1016,7 @@ fn child_command(socket: &Path, action: ChildCommand) -> anyhow::Result<()> {
                 out!("No children yet: sudo familylinux child add <name> --user <login>");
             }
             for c in &policy.children {
-                out!("{:<16} {}", c.child_id, logins(&c.uids));
+                out!("{:<16} {}", c.label(), logins(&c.uids));
             }
             Ok(())
         }
@@ -1045,10 +1045,7 @@ fn policy_command(socket: &Path, action: PolicyCommand) -> anyhow::Result<()> {
         PolicyCommand::Check { file, config } => {
             let path = match file {
                 Some(file) => file,
-                None => AgentConfig::load_or_default(&config)?
-                    .0
-                    .policy_path()
-                    .context("the configuration names no policy file (the server sends it)")?,
+                None => AgentConfig::load_or_default(&config)?.0.policy_path(),
             };
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {}", path.display()))?;
@@ -1359,7 +1356,7 @@ fn print_policy(p: &Policy) {
     }
     for c in &p.children {
         out!();
-        out!("{} ({})", c.child_id, logins(&c.uids));
+        out!("{} ({})", c.label(), logins(&c.uids));
         out!("  Screen time:   {}", describe_quota(&c.daily_quota));
         out!("  Allowed hours: {}", describe_windows(&c.windows));
         let action = match c.limit_action {
@@ -1501,7 +1498,7 @@ fn without_agent(config: &Path, account: &accounts::Account, service: &str) -> V
     }
     let policy = AgentConfig::load_or_default(config)
         .ok()
-        .and_then(|(config, _)| config.policy_path())
+        .map(|(config, _)| config.policy_path())
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| Policy::from_json(&text).ok());
     match policy {
@@ -1574,7 +1571,7 @@ fn print_status(report: &StatusReport) {
         };
         out!(
             "  {}: {remaining} ({used}; {login}, {internet})",
-            child.child_id
+            child.name.as_deref().unwrap_or(&child.child_id)
         );
         for l in &child.app_limits {
             let text = match (l.blocked, l.limit_seconds) {

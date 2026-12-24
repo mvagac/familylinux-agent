@@ -31,6 +31,9 @@ pub struct Policy {
 #[serde(rename_all = "camelCase")]
 pub struct ChildPolicy {
     pub child_id: String,
+    /// The child's name on the website (shown instead of the id; commands accept it too).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Local Linux accounts of the child on this computer.
     pub uids: Vec<u32>,
     #[serde(default)]
@@ -77,6 +80,7 @@ impl ChildPolicy {
     pub fn new(child_id: impl Into<String>, uids: Vec<u32>) -> Self {
         Self {
             child_id: child_id.into(),
+            name: None,
             uids,
             daily_quota: DailyQuota::default(),
             windows: Vec::new(),
@@ -88,6 +92,17 @@ impl ChildPolicy {
             grace_seconds: default_grace(),
             fail_closed: true,
         }
+    }
+
+    /// The name if the website gave one, otherwise the id.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.child_id)
+    }
+
+    fn is_named(&self, name: &str) -> bool {
+        self.name
+            .as_deref()
+            .is_some_and(|n| n.to_lowercase() == name.to_lowercase())
     }
 
     /// Whether the time windows allow using the computer at that moment.
@@ -632,12 +647,21 @@ impl Policy {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
-    pub fn child(&self, child_id: &str) -> Option<&ChildPolicy> {
-        self.children.iter().find(|c| c.child_id == child_id)
+    /// By id, or by name (any case).
+    pub fn child(&self, child: &str) -> Option<&ChildPolicy> {
+        self.children
+            .iter()
+            .find(|c| c.child_id == child)
+            .or_else(|| self.children.iter().find(|c| c.is_named(child)))
     }
 
-    pub fn child_mut(&mut self, child_id: &str) -> Option<&mut ChildPolicy> {
-        self.children.iter_mut().find(|c| c.child_id == child_id)
+    pub fn child_mut(&mut self, child: &str) -> Option<&mut ChildPolicy> {
+        let index = self
+            .children
+            .iter()
+            .position(|c| c.child_id == child)
+            .or_else(|| self.children.iter().position(|c| c.is_named(child)))?;
+        self.children.get_mut(index)
     }
 
     pub fn child_of_uid(&self, uid: u32) -> Option<&ChildPolicy> {
@@ -664,6 +688,47 @@ fn default_true() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The contract with the server: the policy the backend's tests produce (PolicyTest) is valid here and means
+    /// what the website showed.
+    #[test]
+    fn the_servers_policy_document() {
+        let text =
+            include_str!("../../../../backend/src/test/resources/contract/policy-update.json");
+        let policy = Policy::from_json(text).expect("the server's policy is valid");
+        assert_eq!(policy.timezone, "Europe/Bratislava");
+        assert_eq!(policy.locale, "sk");
+        let child = &policy.children[0];
+        assert_eq!(child.child_id, "00000000-0000-0000-0000-00000000a001");
+        assert_eq!(child.name.as_deref(), Some("Anna"));
+        assert_eq!(child.label(), "Anna");
+        assert_eq!(
+            policy.child("anna").map(|c| c.uids.clone()),
+            Some(vec![1001])
+        );
+        assert_eq!(child.uids, vec![1001]);
+        assert_eq!(child.daily_quota.0.get("default"), Some(&Some(7200)));
+        assert_eq!(child.daily_quota.0.get("sun"), Some(&None));
+        assert_eq!(child.windows.len(), 2);
+        assert!(child.allowed_at(
+            Weekday::Sat,
+            ClockTime::try_from("10:00".to_owned()).expect("time")
+        ));
+        assert!(!child.allowed_at(
+            Weekday::Mon,
+            ClockTime::try_from("10:00".to_owned()).expect("time")
+        ));
+        assert_eq!(child.apps[0].matcher, AppMatch::Category("game".into()));
+        assert_eq!(child.apps[0].daily_quota, Some(3600));
+        assert!(child.apps[1].blocked);
+        assert_eq!(child.internet.mode, InternetMode::Schedule);
+        assert_eq!(child.dns.mode, FilterMode::Whitelist);
+        assert_eq!(child.dns.allow, vec!["wikipedia.org", "khanacademy.org"]);
+        assert!(child.dns.upstream().is_ok());
+        assert_eq!(child.warnings, vec![900, 300, 60]);
+        assert_eq!(child.limit_action, LimitAction::Lock);
+        assert!(child.fail_closed);
+    }
 
     const EXAMPLE: &str = include_str!("../../../examples/policy.json");
 
