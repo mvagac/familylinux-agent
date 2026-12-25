@@ -22,6 +22,8 @@ use tracing::{debug, info, warn};
 use crate::state::{AgentState, Shutdown};
 
 const CREDENTIALS_FILE: &str = "server.json";
+/// The heartbeat after a command or a policy: once the balance is recomputed (the accountant ticks every second).
+const AFTER_COMMAND: Duration = Duration::from_millis(1500);
 const HEARTBEAT: Duration = Duration::from_secs(30);
 /// How often changed daily reports go to the server (`report.day`); the first tick sends the last days.
 const REPORTS: Duration = Duration::from_secs(5 * 60);
@@ -554,11 +556,9 @@ async fn session(state: Arc<AgentState>, credentials: &Credentials) -> Result<()
                     .send(Message::text(envelope(kind, payload, started)))
                     .await
                     .map_err(|e| format!("connection lost: {e}"))?;
-                // a command or new rules changed the time left: show it on the website now, not in 30 s
-                socket
-                    .send(Message::text(envelope("heartbeat", heartbeat_payload(&state), started)))
-                    .await
-                    .map_err(|e| format!("connection lost: {e}"))?;
+                // a command or new rules changed the time left: show it on the website soon, not in 30 s; after the
+                // accountant's next tick (every second), so that the heartbeat has the new balance
+                heartbeat.reset_after(AFTER_COMMAND);
             }
             message = socket.next() => {
                 last_heard = Instant::now();
