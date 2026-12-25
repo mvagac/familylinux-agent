@@ -11,3 +11,7 @@
 
 # Log filter; logs go to the journal: journalctl -u familylinux-agent
 #log_level = "info"
+
+# Refuse to start programs a child may not use now (blocked, or their daily time used up). Off: they are
+# closed within a second after they start instead.
+#exec_guard = true

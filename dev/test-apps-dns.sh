@@ -5,7 +5,7 @@
 #   sudo dev/test-apps-dns.sh
 #
 # Part 1 runs by itself, without logging in: a fake "Minecraft" process run as the child must be closed when
-# blocked (and only then), and the child's DNS must follow the block list, the whitelist and "internet off",
+# blocked (and only then), a game known by its file must not even start (exec guard), and the child's DNS must follow the block list, the whitelist and "internet off",
 # while root's DNS stays untouched. Part 2 (optional) needs a graphical login as the child: a blocked browser
 # and a 2-minute game limit with its notifications.
 #
@@ -22,6 +22,7 @@ TEST_USER=fltest
 D=/run/familylinux-test
 F="target/debug/familylinux --socket $D/agent.sock"
 GAME_CMD="exec -a net.minecraft.client.main.Main sleep 600"
+STEAM_GAME="/home/$TEST_USER/.local/share/Steam/steamapps/common/FLTestGame/fltestgame"
 CREATED_USER=
 CREATED_GROUP=
 PASSED=0
@@ -35,6 +36,7 @@ fi
 
 cleanup() {
     pkill -KILL -u "$TEST_USER" -f net.minecraft 2>/dev/null
+    rm -rf "/home/$TEST_USER/.local/share/Steam/steamapps/common/FLTestGame"
     [ -n "${AGENT:-}" ] && kill "$AGENT" 2>/dev/null && wait "$AGENT" 2>/dev/null
     if [ -n "$CREATED_USER" ]; then
         read -r -p "Delete the user $TEST_USER and its home? [Y/n] " answer
@@ -104,6 +106,19 @@ check "category:game blocked: closed" "$(wait_closed 5)" closed
 apply $F app unblock test category:game
 check "the report has the app-blocked event" "$($F report test | grep -c 'app-blocked')" "[1-9]*"
 
+echo "== Part 1c: refused at start (a copy of sleep in a Steam game folder of $TEST_USER: a game by its file)"
+check "the exec guard is on" "$(grep -c 'exec guard on' "$D/agent.log")" "[1-9]*"
+install -D -o "$TEST_USER" -m 755 "$(command -v sleep)" "$STEAM_GAME"
+starts() { "$@" "$STEAM_GAME" 0 >/dev/null 2>&1 && echo started || echo refused; }
+check "not blocked: the game starts" "$(starts as_child)" started
+apply $F app block test category:game
+check "category:game blocked: refused to start" "$(starts as_child)" refused
+check "root starts the same file" "$(starts)" started
+check "other programs start" "$(as_child true && echo started || echo refused)" started
+apply $F app unblock test category:game
+check "unblocked: the game starts" "$(starts as_child)" started
+check "the report says it did not start" "$($F report test | grep -c 'did not start')" "[1-9]*"
+
 echo "== Part 1b: DNS of the child (blocked names answer 0.0.0.0)"
 EXAMPLE_IP=$(root_lookup example.com)
 check "root: example.com" "$EXAMPLE_IP" "[0-9]*.[0-9]*.[0-9]*.[0-9]*"
@@ -151,5 +166,5 @@ TEXT
     ;;
 esac
 echo "App enforcement log:"
-sed 's/\x1b\[[0-9;]*m//g' "$D/agent.log" | grep -E 'kind="app|app closed|cannot|failed' | tail -20
+sed 's/\x1b\[[0-9;]*m//g' "$D/agent.log" | grep -E 'kind="app|app closed|refused to start|exec guard|cannot|failed' | tail -20
 [ "$FAILED" = 0 ]

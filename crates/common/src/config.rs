@@ -24,6 +24,9 @@ pub struct AgentConfig {
     /// Development: log locks, logouts and kills instead of doing them (so that a developer who puts their
     /// own account into the policy is not logged out).
     pub dry_run: bool,
+    /// Refuse to start programs a child may not use now (fanotify, root only). Off: they are closed right after
+    /// they start instead.
+    pub exec_guard: bool,
 }
 
 impl Default for AgentConfig {
@@ -35,6 +38,7 @@ impl Default for AgentConfig {
             socket: PathBuf::from(paths::SOCKET),
             log_level: "info".into(),
             dry_run: false,
+            exec_guard: true,
         }
     }
 }

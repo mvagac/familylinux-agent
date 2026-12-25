@@ -486,6 +486,7 @@ dependencies = [
  "familylinux-common",
  "futures-util",
  "netlink-sys",
+ "nix",
  "regex",
  "reqwest",
  "ring",

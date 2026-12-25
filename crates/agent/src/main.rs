@@ -6,6 +6,7 @@ mod apps;
 mod dns;
 mod dnsmsg;
 mod enforcer;
+mod exec_guard;
 mod groups;
 mod input;
 mod ipc;
@@ -246,6 +247,10 @@ async fn run(state: Arc<AgentState>) -> anyhow::Result<()> {
     tasks.spawn(named(
         "tamper",
         tamper::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named(
+        "exec-guard",
+        exec_guard::run(state.clone(), shutdown.clone()),
     ));
     tasks.spawn(named(
         "uplink",

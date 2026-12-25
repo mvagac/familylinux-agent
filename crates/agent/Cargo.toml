@@ -15,6 +15,7 @@ data-encoding = "2.11"
 evdev = { version = "0.13.2", features = ["tokio"] }
 familylinux-common = { version = "0.1.0", path = "../common" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+nix = { version = "0.29", default-features = false, features = ["fanotify"] }
 netlink-sys = { version = "0.9.0", features = ["tokio_socket"] }
 regex = "1.13.2"
 ring = "0.17"
