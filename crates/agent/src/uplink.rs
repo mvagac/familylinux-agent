@@ -61,14 +61,41 @@ pub struct Uplink {
     /// `None`: not enrolled (standalone). Replaced by `enroll`; the connection follows.
     pub credentials: watch::Sender<Option<Credentials>>,
     pub status: watch::Sender<LinkStatus>,
+    /// Events for the server (e.g. `grant.redeemed`), sent when connected; kept while offline.
+    outbox: std::sync::Mutex<std::collections::VecDeque<(&'static str, Value)>>,
+    outbox_ready: tokio::sync::Notify,
 }
+
+/// Events kept while offline; the oldest go first when there are more.
+const OUTBOX: usize = 100;
 
 impl Uplink {
     pub fn new(credentials: Option<Credentials>) -> Self {
         Self {
             credentials: watch::Sender::new(credentials),
             status: watch::Sender::new(LinkStatus::default()),
+            outbox: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            outbox_ready: tokio::sync::Notify::new(),
         }
+    }
+
+    /// Tells the server, now or after reconnecting. Nothing when standalone.
+    pub fn send_event(&self, kind: &'static str, payload: Value) {
+        if self.credentials.borrow().is_none() {
+            return;
+        }
+        let mut outbox = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+        if outbox.len() >= OUTBOX {
+            outbox.pop_front();
+        }
+        outbox.push_back((kind, payload));
+        drop(outbox);
+        self.outbox_ready.notify_one();
+    }
+
+    fn take_events(&self) -> Vec<(&'static str, Value)> {
+        let mut outbox = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+        outbox.drain(..).collect()
     }
 }
 
@@ -496,6 +523,14 @@ async fn session(state: Arc<AgentState>, credentials: &Credentials) -> Result<()
                     .send(Message::text(envelope("heartbeat", heartbeat_payload(&state), started)))
                     .await
                     .map_err(|e| format!("connection lost: {e}"))?;
+            }
+            () = state.uplink.outbox_ready.notified() => {
+                for (kind, payload) in state.uplink.take_events() {
+                    socket
+                        .send(Message::text(envelope(kind, payload, started)))
+                        .await
+                        .map_err(|e| format!("connection lost: {e}"))?;
+                }
             }
             Some((kind, payload)) = outgoing.recv() => {
                 socket

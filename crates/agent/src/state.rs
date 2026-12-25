@@ -51,6 +51,8 @@ pub struct AgentState {
     pub commands: mpsc::Sender<Command>,
     /// The server connection (`None` credentials: standalone).
     pub uplink: crate::uplink::Uplink,
+    /// Offline override codes: used ones, and wrong attempts per account.
+    pub offline_codes: crate::offline_code::Redeemer,
     commands_rx: Mutex<Option<mpsc::Receiver<Command>>>,
 }
 
@@ -84,6 +86,7 @@ impl AgentState {
             commands,
             commands_rx: Mutex::new(Some(commands_rx)),
             uplink: crate::uplink::Uplink::new(None),
+            offline_codes: crate::offline_code::Redeemer::default(),
         }
     }
 

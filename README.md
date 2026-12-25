@@ -18,7 +18,7 @@ Agent modules (`crates/agent/src`):
 
 | Module | Part | Status |
 |---|---|---|
-| `ipc` | local Unix socket for the CLI and PAM helper | ✅ status, report, policy get/set, grant, lock/logout, test-lock, login check; redeem/enroll answer "not yet" |
+| `ipc` | local Unix socket for the CLI and PAM helper | ✅ status, report, policy get/set, grant, lock/logout, test-lock, login check, enroll, offline codes (redeem) |
 | `state` | shared state, shutdown signal | ✅ |
 | `sessions`, `logind` | logind over D-Bus: sessions, active/locked/idle, lock/terminate | ✅ spike done (`docs/spikes/logind.md`) |
 | `processes`, `proc_events`, `procfs`, `apps` | kernel process events, `/proc`, app identification | ✅ spike done (`docs/spikes/processes.md`) |

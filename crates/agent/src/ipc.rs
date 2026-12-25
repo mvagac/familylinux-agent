@@ -174,7 +174,7 @@ async fn respond_as(
         IpcRequest::Report { child_id, from, to } => {
             report(state, caller_uid, child_id, &from, &to)
         }
-        IpcRequest::Redeem { .. } => not_yet("offline codes come in phase 2"),
+        IpcRequest::Redeem { code } => redeem(state, caller_uid, root, &code),
         IpcRequest::LoginCheck { .. } if !root => IpcResponse::Error {
             message: "login checks are for the PAM helper (root)".into(),
         },
@@ -385,6 +385,58 @@ fn grant(state: &AgentState, child_id: &str, seconds: i64) -> IpcResponse {
     }
 }
 
+/// An offline code typed by a child (or a parent): time for the child it was made for. Any account may try; the
+/// redeemer limits wrong codes per account.
+fn redeem(state: &AgentState, caller_uid: Option<u32>, root: bool, code: &str) -> IpcResponse {
+    let Some(uid) = caller_uid else {
+        return error("cannot tell who asks");
+    };
+    let policy = state.policy();
+    let unix_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let redeemed =
+        match state
+            .offline_codes
+            .redeem(policy.as_ref(), uid, root, code, unix_now, Instant::now())
+        {
+            Ok(redeemed) => redeemed,
+            Err(message) => {
+                info!(uid, "offline code refused");
+                return error(message);
+            }
+        };
+    let seconds = i64::from(redeemed.minutes) * 60;
+    if let Err(e) =
+        state
+            .store
+            .add_grant(&redeemed.child_id, &clock::today(), seconds, "offline_code")
+    {
+        return error(format!("cannot save the grant: {e}"));
+    }
+    state
+        .grants_changed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let text = duration::format_signed(seconds);
+    state.store.log_event(
+        &redeemed.child_id,
+        "grant",
+        &format!("{text} with an offline code"),
+    );
+    info!(child = %redeemed.child_id, seconds, "offline code redeemed");
+    state.uplink.send_event(
+        "grant.redeemed",
+        serde_json::json!({ "childId": redeemed.child_id, "seconds": seconds }),
+    );
+    let name = policy
+        .as_ref()
+        .and_then(|p| p.child(&redeemed.child_id).map(|c| c.label().to_owned()))
+        .unwrap_or(redeemed.child_id);
+    IpcResponse::Ok {
+        message: format!("{name}: {text} today"),
+    }
+}
+
 /// Hands a command to the enforcer and waits for its answer.
 async fn enforce(state: &AgentState, child_id: String, kind: CommandKind) -> IpcResponse {
     let (reply, answer) = oneshot::channel();
@@ -509,8 +561,3 @@ fn error(message: impl Into<String>) -> IpcResponse {
     }
 }
 
-fn not_yet(what: &str) -> IpcResponse {
-    IpcResponse::Error {
-        message: format!("not implemented yet: {what}"),
-    }
-}

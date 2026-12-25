@@ -13,6 +13,7 @@ mod learn;
 mod logind;
 mod network;
 mod notifier;
+mod offline_code;
 mod proc_events;
 mod processes;
 mod procfs;
