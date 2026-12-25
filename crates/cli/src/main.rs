@@ -517,7 +517,7 @@ fn ask_within(
 /// Prints an `Ok` answer; an error answer becomes an error.
 fn ok(response: IpcResponse) -> anyhow::Result<()> {
     match response {
-        IpcResponse::Ok { message } => {
+        IpcResponse::Ok { message, .. } => {
             out!("{message}");
             Ok(())
         }
@@ -527,7 +527,7 @@ fn ok(response: IpcResponse) -> anyhow::Result<()> {
 
 fn unexpected<T>(response: IpcResponse) -> anyhow::Result<T> {
     match response {
-        IpcResponse::Error { message } => bail!("{message}"),
+        IpcResponse::Error { message, .. } => bail!("{message}"),
         other => bail!("unexpected answer from the agent: {other:?}"),
     }
 }
@@ -1195,15 +1195,20 @@ fn limit_action(socket: &Path, child: &str, action: LimitActionArg) -> anyhow::R
             ),
         })
     })?;
-    if action == LimitAction::Lock
-        && let IpcResponse::Status(status) = ask(socket, &IpcRequest::Status)?
-        && let Some(c) = status.children.iter().find(|c| c.child_id == child)
-        && c.lock_works != Some(true)
-    {
-        eprintln!(
-            "note: locking was not confirmed on this computer yet; check it with \
-             `familylinux test-lock {child}` while {child} is logged in"
-        );
+    if action == LimitAction::Lock {
+        if let IpcResponse::Status(status) = ask(socket, &IpcRequest::Status)? {
+            let unconfirmed = status
+                .children
+                .iter()
+                .find(|c| c.child_id == child)
+                .is_some_and(|c| c.lock_works != Some(true));
+            if unconfirmed {
+                eprintln!(
+                    "note: locking was not confirmed on this computer yet; check it with \
+                     `familylinux test-lock {child}` while {child} is logged in"
+                );
+            }
+        }
     }
     Ok(())
 }

@@ -42,7 +42,35 @@ const APP_NOTICE_INTERVAL: Duration = Duration::from_secs(60);
 pub struct Command {
     pub child_id: String,
     pub kind: CommandKind,
-    pub reply: oneshot::Sender<Result<String, String>>,
+    pub reply: oneshot::Sender<Result<Reply, Reply>>,
+}
+
+/// A command's answer: the CLI's text, and a code for the website to say it in the parent's language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub code: Option<&'static str>,
+    pub text: String,
+}
+
+impl Reply {
+    fn new(code: &'static str, text: String) -> Self {
+        Self {
+            code: Some(code),
+            text,
+        }
+    }
+}
+
+impl From<String> for Reply {
+    fn from(text: String) -> Self {
+        Self { code: None, text }
+    }
+}
+
+impl From<&str> for Reply {
+    fn from(text: &str) -> Self {
+        Self::from(text.to_owned())
+    }
 }
 
 pub enum CommandKind {
@@ -625,31 +653,40 @@ impl Executor {
         }
     }
 
-    async fn command(&self, child_id: &str, kind: CommandKind) -> Result<String, String> {
+    async fn command(&self, child_id: &str, kind: CommandKind) -> Result<Reply, Reply> {
         let policy = self.state.policy().ok_or("there is no policy")?;
         let child = policy
             .child(child_id)
-            .ok_or_else(|| format!("no child {child_id:?} in the policy"))?;
+            .ok_or_else(|| Reply::from(format!("no child {child_id:?} in the policy")))?;
         let sessions = self.state.sessions.borrow().clone();
         let mine: Vec<&SessionSnapshot> = sessions
             .values()
             .filter(|s| child.uids.contains(&s.uid) && s.is_interactive())
             .collect();
         if mine.is_empty() {
-            return Err(format!("{child_id} is not logged in"));
+            return Err(Reply::new(
+                "notLoggedIn",
+                format!("{child_id} is not logged in"),
+            ));
         }
         match kind {
             CommandKind::Act(ChildAction::Lock) => {
                 let mut actions = Vec::new();
                 lock_unlocked(&mine, &mut actions);
                 if actions.is_empty() {
-                    return Ok(format!("{child_id}: the screen is already locked"));
+                    return Ok(Reply::new(
+                        "alreadyLocked",
+                        format!("{child_id}: the screen is already locked"),
+                    ));
                 }
                 actions.push(event("lock", Detail::ByParent, &policy.locale));
                 for action in actions {
                     self.execute(child_id, action).await;
                 }
-                Ok(format!("{child_id}: locking the screen"))
+                Ok(Reply::new(
+                    "locking",
+                    format!("{child_id}: locking the screen"),
+                ))
             }
             CommandKind::Act(ChildAction::Logout) => {
                 let mut actions = Vec::new();
@@ -658,14 +695,17 @@ impl Executor {
                 for action in actions {
                     self.execute(child_id, action).await;
                 }
-                Ok(format!("{child_id}: logged out"))
+                Ok(Reply::new("loggedOut", format!("{child_id}: logged out")))
             }
             CommandKind::TestLock => self.test_lock(child_id, &mine).await,
             CommandKind::Message(text) => {
                 let uids = graphical_uids(&mine);
                 if uids.is_empty() {
-                    return Err(format!(
-                        "{child_id} has no desktop session: messages show only on a desktop"
+                    return Err(Reply::new(
+                        "noDesktop",
+                        format!(
+                            "{child_id} has no desktop session: messages show only on a desktop"
+                        ),
                     ));
                 }
                 let title = Message::FromParent.text(&policy.locale);
@@ -683,15 +723,21 @@ impl Executor {
                     text: EventText::plain(text),
                 };
                 self.execute(child_id, event).await;
-                Ok(format!("{child_id}: message shown"))
+                Ok(Reply::new(
+                    "messageShown",
+                    format!("{child_id}: message shown"),
+                ))
             }
         }
     }
 
     /// Locks the child's session in front and waits for the desktop to report it locked.
-    async fn test_lock(&self, child_id: &str, mine: &[&SessionSnapshot]) -> Result<String, String> {
+    async fn test_lock(&self, child_id: &str, mine: &[&SessionSnapshot]) -> Result<Reply, Reply> {
         let session = mine.iter().find(|s| s.active && !s.locked).ok_or_else(|| {
-            format!("{child_id} has no unlocked session in front: log in as the child first")
+            Reply::new(
+                "noSessionInFront",
+                format!("{child_id} has no unlocked session in front: log in as the child first"),
+            )
         })?;
         let id = session.id.clone();
         self.execute(
@@ -735,7 +781,14 @@ impl Executor {
             .unwrap_or_default();
         self.execute(child_id, event("lock-test", detail, &locale))
             .await;
-        Ok(message)
+        Ok(Reply::new(
+            if locked {
+                "lockTestOk"
+            } else {
+                "lockTestFailed"
+            },
+            message,
+        ))
     }
 }
 

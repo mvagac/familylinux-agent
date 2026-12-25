@@ -359,10 +359,11 @@ fn error_chain(error: &dyn std::error::Error) -> String {
 
 /// Connects whenever there are credentials, and again after every failure (with backoff).
 pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Result<()> {
-    if state.uplink.credentials.borrow().is_none()
-        && let Some(stored) = load_credentials(&state.config.state_dir)
-    {
-        state.uplink.credentials.send_replace(Some(stored));
+    let missing = state.uplink.credentials.borrow().is_none();
+    if missing {
+        if let Some(stored) = load_credentials(&state.config.state_dir) {
+            state.uplink.credentials.send_replace(Some(stored));
+        }
     }
     let mut credentials_rx = state.uplink.credentials.subscribe();
     let mut backoff = BACKOFF_MIN;
@@ -622,10 +623,17 @@ fn received(state: &Arc<AgentState>, text: &str, replies: &mpsc::Sender<(&'stati
             // commands may take seconds (a lock test): the connection keeps going meanwhile
             tokio::spawn(async move {
                 let mut names = None;
+                let mut code = None;
                 let (ok, text) = match request {
                     Ok(request) => match crate::ipc::execute(&state, request).await {
-                        IpcResponse::Ok { message } => (true, message),
-                        IpcResponse::Error { message } => (false, message),
+                        IpcResponse::Ok { message, code: c } => {
+                            code = c;
+                            (true, message)
+                        }
+                        IpcResponse::Error { message, code: c } => {
+                            code = c;
+                            (false, message)
+                        }
                         IpcResponse::Learned { names: learned } => {
                             let text = format!("{} names", learned.len());
                             names = Some(learned);
@@ -639,6 +647,9 @@ fn received(state: &Arc<AgentState>, text: &str, replies: &mpsc::Sender<(&'stati
                 let mut reply = json!({"commandId": command_id, "ok": ok, "message": text});
                 if let Some(names) = names {
                     reply["names"] = json!(names);
+                }
+                if let Some(code) = code {
+                    reply["code"] = json!(code);
                 }
                 let _ = replies.send(("command.result", reply)).await;
             });

@@ -153,10 +153,10 @@ impl Filter {
                 return Verdict::Block(NOT_ON_WHITELIST);
             }
         }
-        if self.safe_search
-            && let Some(target) = safe_variant(name)
-        {
-            return Verdict::SafeSearch(target);
+        if self.safe_search {
+            if let Some(target) = safe_variant(name) {
+                return Verdict::SafeSearch(target);
+            }
         }
         Verdict::Forward
     }

@@ -90,9 +90,14 @@ pub enum IpcResponse {
     Status(StatusReport),
     Ok {
         message: String,
+        /// What happened, for the website to say in the parent's language (`messageShown`, `notLoggedIn`, …).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
     Error {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
     Policy {
         policy: Option<Policy>,
@@ -239,6 +244,30 @@ pub fn encode<T: Serialize>(msg: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_code_is_optional_both_ways() {
+        let old: IpcResponse = serde_json::from_str(r#"{"response":"ok","message":"done"}"#)
+            .expect("an older agent's answer");
+        assert_eq!(
+            old,
+            IpcResponse::Ok {
+                message: "done".into(),
+                code: None
+            }
+        );
+        let none = serde_json::to_string(&old).expect("json");
+        assert!(!none.contains("code"), "{none}");
+        let with = IpcResponse::Error {
+            message: "anna is not logged in".into(),
+            code: Some("notLoggedIn".into()),
+        };
+        let json = serde_json::to_string(&with).expect("json");
+        assert_eq!(
+            serde_json::from_str::<IpcResponse>(&json).expect("back"),
+            with
+        );
+    }
 
     #[test]
     fn request_format() {

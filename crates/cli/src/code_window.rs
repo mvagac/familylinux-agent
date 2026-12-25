@@ -41,7 +41,7 @@ pub fn run(socket: &Path) -> anyhow::Result<()> {
     loop {
         let status = match ask(socket, &IpcRequest::Status)? {
             IpcResponse::Status(report) => report,
-            IpcResponse::Error { message } => bail!("{message}"),
+            IpcResponse::Error { message, .. } => bail!("{message}"),
             other => bail!("unexpected answer: {other:?}"),
         };
         let locale = status.locale.clone();
@@ -58,11 +58,11 @@ pub fn run(socket: &Path) -> anyhow::Result<()> {
             return Ok(());
         }
         match ask(socket, &IpcRequest::Redeem { code })? {
-            IpcResponse::Ok { message } => {
+            IpcResponse::Ok { message, .. } => {
                 show(tool, false, &message)?;
                 return Ok(());
             }
-            IpcResponse::Error { message } => {
+            IpcResponse::Error { message, .. } => {
                 show(tool, true, &message)?;
                 if message == Message::CodeTooMany.text(&locale) {
                     return Ok(());

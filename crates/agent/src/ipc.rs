@@ -101,12 +101,14 @@ async fn serve(state: Arc<AgentState>, stream: UnixStream) {
         let response = if line.len() >= MAX_REQUEST {
             IpcResponse::Error {
                 message: "request too long".into(),
+                code: None,
             }
         } else {
             match serde_json::from_str::<IpcRequest>(&line) {
                 Ok(request) => respond(&state, caller_uid, request).await,
                 Err(e) => IpcResponse::Error {
                     message: format!("invalid request: {e}"),
+                    code: None,
                 },
             }
         };
@@ -140,10 +142,11 @@ async fn respond(
     let (id, label) = (child.child_id.clone(), child.label().to_owned());
     *named = id.clone();
     let mut response = respond_as(state, caller_uid, request).await;
-    if label != id
-        && let IpcResponse::Ok { message } | IpcResponse::Error { message } = &mut response
-    {
-        *message = message.replace(&id, &label);
+    if label != id {
+        if let IpcResponse::Ok { message, .. } | IpcResponse::Error { message, .. } = &mut response
+        {
+            *message = message.replace(&id, &label);
+        }
     }
     response
 }
@@ -178,18 +181,19 @@ async fn respond_as(
         IpcRequest::Redeem { code } => redeem(state, caller_uid, root, &code),
         IpcRequest::LoginCheck { .. } if !root => IpcResponse::Error {
             message: "login checks are for the PAM helper (root)".into(),
+            code: None,
         },
         IpcRequest::LoginCheck { user, service } => login_check(state, &user, &service),
         _ if !root => error("this needs root: run it with sudo"),
         IpcRequest::Enroll { code, server } => {
             match crate::uplink::enroll(state, &code, &server).await {
-                Ok(message) => IpcResponse::Ok { message },
-                Err(message) => IpcResponse::Error { message },
+                Ok(message) => ok(message),
+                Err(message) => error(message),
             }
         }
         IpcRequest::Unenroll => match crate::uplink::unenroll(state) {
-            Ok(message) => IpcResponse::Ok { message },
-            Err(message) => IpcResponse::Error { message },
+            Ok(message) => ok(message),
+            Err(message) => error(message),
         },
         IpcRequest::GetPolicy => IpcResponse::Policy {
             policy: state.policy(),
@@ -200,9 +204,7 @@ async fn respond_as(
         } => match state.set_policy(policy, base_version) {
             Ok(version) => {
                 info!(version, "policy changed from the command line");
-                IpcResponse::Ok {
-                    message: format!("policy version {version} saved"),
-                }
+                ok(format!("policy version {version} saved"))
             }
             Err(message) => error(message),
         },
@@ -316,11 +318,9 @@ fn learn(state: &AgentState, child_id: &str, action: LearnAction) -> IpcResponse
             };
             drop(all);
             if learned.names.is_empty() {
-                return IpcResponse::Ok {
-                    message: format!(
-                        "{child_id}: nothing was blocked meanwhile, the whitelist stays"
-                    ),
-                };
+                return ok(format!(
+                    "{child_id}: nothing was blocked meanwhile, the whitelist stays"
+                ));
             }
             let mut changed = policy.clone();
             if let Some(c) = changed.child_mut(child_id) {
@@ -343,7 +343,7 @@ fn learn(state: &AgentState, child_id: &str, action: LearnAction) -> IpcResponse
             )
         }
     };
-    IpcResponse::Ok { message }
+    ok(message)
 }
 
 fn list_names(names: &std::collections::BTreeMap<String, u64>) -> String {
@@ -410,6 +410,7 @@ fn grant(state: &AgentState, child_id: &str, seconds: i64) -> IpcResponse {
     info!(child = %child_id, seconds, "time granted from the command line");
     IpcResponse::Ok {
         message: format!("{child_id}: {text} today"),
+        code: Some("granted".to_owned()),
     }
 }
 
@@ -473,6 +474,7 @@ fn redeem(state: &AgentState, caller_uid: Option<u32>, root: bool, code: &str) -
         } else {
             accepted
         },
+        code: None,
     }
 }
 
@@ -488,8 +490,14 @@ async fn enforce(state: &AgentState, child_id: String, kind: CommandKind) -> Ipc
         return error("the enforcer is not running");
     }
     match tokio::time::timeout(Duration::from_secs(20), answer).await {
-        Ok(Ok(Ok(message))) => IpcResponse::Ok { message },
-        Ok(Ok(Err(message))) => error(message),
+        Ok(Ok(Ok(reply))) => IpcResponse::Ok {
+            message: reply.text,
+            code: reply.code.map(str::to_owned),
+        },
+        Ok(Ok(Err(reply))) => IpcResponse::Error {
+            message: reply.text,
+            code: reply.code.map(str::to_owned),
+        },
         _ => error("the enforcer did not answer"),
     }
 }
@@ -585,6 +593,14 @@ fn login_check(state: &AgentState, user: &str, service: &str) -> IpcResponse {
 fn error(message: impl Into<String>) -> IpcResponse {
     IpcResponse::Error {
         message: message.into(),
+        code: None,
+    }
+}
+
+fn ok(message: impl Into<String>) -> IpcResponse {
+    IpcResponse::Ok {
+        message: message.into(),
+        code: None,
     }
 }
 
