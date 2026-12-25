@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tracing::{info, warn};
 
+use familylinux_common::events::{Detail, Tamper};
+
 use crate::procfs;
 use crate::state::{AgentState, Shutdown};
 
@@ -30,7 +32,10 @@ const PAM_ACCOUNT: &str = "/etc/pam.d/common-account";
 pub struct Reported(Mutex<HashMap<&'static str, Instant>>);
 
 /// Reports a sign of tampering (once per kind in [`REPEAT_AFTER`]).
-pub fn report(state: &AgentState, kind: &'static str, detail: &str) {
+pub fn report(state: &AgentState, tamper: Tamper) {
+    let kind = tamper.kind();
+    // in English for the log, and for servers that do not know the kinds' values yet (they show it as it is)
+    let detail = tamper.text("en");
     {
         let mut reported = state.tamper.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -43,30 +48,24 @@ pub fn report(state: &AgentState, kind: &'static str, detail: &str) {
         reported.insert(kind, now);
     }
     warn!(kind, detail, "tampering");
+    let args = tamper.args();
     if let Some(policy) = state.policy() {
-        let text = familylinux_common::events::Detail::Tamper {
-            kind: kind.to_owned(),
-            detail: detail.to_owned(),
-        }
-        .entry(&policy.locale);
+        let text = Detail::Tamper(tamper).entry(&policy.locale);
         for child in &policy.children {
             state.store.log_event(&child.child_id, "tamper", &text);
         }
     }
-    state
-        .uplink
-        .send_event("tamper", json!({ "kind": kind, "detail": detail }));
+    state.uplink.send_event(
+        "tamper",
+        json!({ "kind": kind, "detail": detail, "args": args }),
+    );
 }
 
 pub async fn run(state: std::sync::Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Result<()> {
     let marker = state.config.state_dir.join(RUNNING_MARKER);
     let boot = boot_id();
     if let Some(when) = killed_before(&marker, &boot) {
-        report(
-            &state,
-            "unclean_stop",
-            &format!("the agent stopped without shutting down ({when}); the computer kept running"),
-        );
+        report(&state, Tamper::UncleanStop { started: when });
     }
     if let Err(e) = std::fs::write(&marker, &boot) {
         warn!("cannot write {}: {e}", marker.display());
@@ -82,16 +81,13 @@ pub async fn run(state: std::sync::Arc<AgentState>, mut shutdown: Shutdown) -> a
         if let Some(seconds) = clock.jump() {
             report(
                 &state,
-                "clock_jump",
-                &format!("the clock moved by {}", signed_minutes(seconds)),
+                Tamper::ClockJump {
+                    minutes: seconds / 60,
+                },
             );
         }
         if root && pam_check_missing(Path::new(PAM_PROFILE), Path::new(PAM_ACCOUNT)) {
-            report(
-                &state,
-                "pam_missing",
-                "the login check is not in the PAM configuration",
-            );
+            report(&state, Tamper::PamMissing);
         }
     }
     // a clean stop: no report at the next start
@@ -100,20 +96,20 @@ pub async fn run(state: std::sync::Arc<AgentState>, mut shutdown: Shutdown) -> a
     Ok(())
 }
 
-/// The marker of an earlier run in the same boot: the agent did not stop cleanly. Its time, for the report.
-fn killed_before(marker: &Path, boot: &str) -> Option<String> {
+/// The marker of an earlier run in the same boot: the agent did not stop cleanly. When it had started (`HH:MM`),
+/// if known.
+fn killed_before(marker: &Path, boot: &str) -> Option<Option<String>> {
     let previous = std::fs::read_to_string(marker).ok()?;
     if previous.trim() != boot.trim() || boot.is_empty() {
         // another boot: a power cut or a crash of the system, not the agent
         return None;
     }
     let modified = std::fs::metadata(marker).and_then(|m| m.modified()).ok();
-    Some(match modified {
-        Some(time) => chrono::DateTime::<chrono::Local>::from(time)
-            .format("started %H:%M")
-            .to_string(),
-        None => "earlier".into(),
-    })
+    Some(modified.map(|time| {
+        chrono::DateTime::<chrono::Local>::from(time)
+            .format("%H:%M")
+            .to_string()
+    }))
 }
 
 fn boot_id() -> String {
@@ -166,15 +162,6 @@ fn read_clocks() -> Option<(i64, i64)> {
     Some((i64::try_from(wall).ok()?, boot.tv_sec))
 }
 
-fn signed_minutes(seconds: i64) -> String {
-    let minutes = seconds / 60;
-    if minutes >= 0 {
-        format!("+{minutes} min")
-    } else {
-        format!("{minutes} min")
-    }
-}
-
 /// For tests: a marker path in a directory.
 #[cfg(test)]
 fn marker_in(dir: &Path) -> PathBuf {
@@ -217,8 +204,8 @@ mod tests {
         // set two hours ahead, or back
         assert_eq!(jump_between((1000, 50), (8260, 110)), Some(7200));
         assert_eq!(jump_between((10000, 50), (2860, 110)), Some(-7200));
-        assert_eq!(signed_minutes(7200), "+120 min");
-        assert_eq!(signed_minutes(-300), "-5 min");
+        let back = Tamper::ClockJump { minutes: -300 / 60 };
+        assert_eq!(back.args()["minutes"], "-5");
         assert!(read_clocks().is_some());
     }
 
@@ -252,9 +239,9 @@ mod tests {
             },
             None,
         );
-        report(&state, "clock_jump", "+120 min");
+        report(&state, Tamper::ClockJump { minutes: 120 });
         let first = state.tamper.0.lock().expect("lock")["clock_jump"];
-        report(&state, "clock_jump", "+240 min");
+        report(&state, Tamper::ClockJump { minutes: 240 });
         assert_eq!(state.tamper.0.lock().expect("lock")["clock_jump"], first);
     }
 }

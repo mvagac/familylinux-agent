@@ -54,11 +54,135 @@ pub enum Detail {
         rule: String,
         minutes: u64,
     },
-    /// A sign of tampering: its kind (`unclean_stop`, …) and the technical detail (English).
-    Tamper {
-        kind: String,
-        detail: String,
-    },
+    /// A sign of tampering.
+    Tamper(Tamper),
+}
+
+/// A sign that someone works around the agent (the `tamper` message's `kind` and `args`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tamper {
+    /// The agent was killed while the computer kept running; when it had started (`HH:MM`), if known.
+    UncleanStop { started: Option<String> },
+    /// The clock moved by this many minutes (either way).
+    ClockJump { minutes: i64 },
+    /// The login check is missing from the PAM configuration.
+    PamMissing,
+    /// The firewall rules were removed (and restored).
+    NftMissing,
+}
+
+impl Tamper {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Tamper::UncleanStop { .. } => "unclean_stop",
+            Tamper::ClockJump { .. } => "clock_jump",
+            Tamper::PamMissing => "pam_missing",
+            Tamper::NftMissing => "nft_missing",
+        }
+    }
+
+    /// The values of the text, by name (the website's and the emails' translations use the same names).
+    pub fn args(&self) -> BTreeMap<String, String> {
+        let mut args = BTreeMap::new();
+        match self {
+            Tamper::UncleanStop {
+                started: Some(time),
+            } => {
+                args.insert("started".to_owned(), time.clone());
+            }
+            Tamper::ClockJump { minutes } => {
+                args.insert("minutes".to_owned(), signed(*minutes));
+            }
+            _ => {}
+        }
+        args
+    }
+
+    pub fn text(&self, locale: &str) -> String {
+        match (self, language(locale)) {
+            (Tamper::UncleanStop { started: Some(t) }, "sk") => {
+                format!("FamilyLinux bol zastavený, hoci počítač bežal ďalej (spustený o {t})")
+            }
+            (Tamper::UncleanStop { started: Some(t) }, "de") => {
+                format!(
+                    "FamilyLinux wurde gestoppt, während der Computer weiterlief (gestartet um {t})"
+                )
+            }
+            (Tamper::UncleanStop { started: Some(t) }, "es") => {
+                format!(
+                    "FamilyLinux se detuvo mientras el ordenador seguía encendido (iniciado a las {t})"
+                )
+            }
+            (Tamper::UncleanStop { started: Some(t) }, "fr") => {
+                format!(
+                    "FamilyLinux a été arrêté alors que l'ordinateur restait allumé (démarré à {t})"
+                )
+            }
+            (Tamper::UncleanStop { started: Some(t) }, _) => {
+                format!("FamilyLinux was stopped while the computer kept running (started at {t})")
+            }
+            (Tamper::UncleanStop { started: None }, "sk") => {
+                "FamilyLinux bol zastavený, hoci počítač bežal ďalej".into()
+            }
+            (Tamper::UncleanStop { started: None }, "de") => {
+                "FamilyLinux wurde gestoppt, während der Computer weiterlief".into()
+            }
+            (Tamper::UncleanStop { started: None }, "es") => {
+                "FamilyLinux se detuvo mientras el ordenador seguía encendido".into()
+            }
+            (Tamper::UncleanStop { started: None }, "fr") => {
+                "FamilyLinux a été arrêté alors que l'ordinateur restait allumé".into()
+            }
+            (Tamper::UncleanStop { started: None }, _) => {
+                "FamilyLinux was stopped while the computer kept running".into()
+            }
+            (Tamper::ClockJump { minutes }, lang) => {
+                let m = signed(*minutes);
+                match lang {
+                    "sk" => format!("hodiny počítača sa posunuli o {m} min"),
+                    "de" => format!("die Uhr des Computers wurde um {m} Min. verstellt"),
+                    "es" => format!("el reloj del ordenador se movió {m} min"),
+                    "fr" => format!("l'horloge de l'ordinateur a été déplacée de {m} min"),
+                    _ => format!("the computer's clock moved by {m} min"),
+                }
+            }
+            (Tamper::PamMissing, "sk") => "kontrola pri prihlásení chýba v nastavení PAM".into(),
+            (Tamper::PamMissing, "de") => {
+                "die Prüfung bei der Anmeldung fehlt in der PAM-Konfiguration".into()
+            }
+            (Tamper::PamMissing, "es") => {
+                "la comprobación al iniciar sesión no está en la configuración de PAM".into()
+            }
+            (Tamper::PamMissing, "fr") => {
+                "la vérification à la connexion manque dans la configuration PAM".into()
+            }
+            (Tamper::PamMissing, _) => "the login check is not in the PAM configuration".into(),
+            (Tamper::NftMissing, "sk") => {
+                "pravidlá firewallu boli odstránené; FamilyLinux ich obnovil".into()
+            }
+            (Tamper::NftMissing, "de") => {
+                "die Firewall-Regeln wurden entfernt; FamilyLinux hat sie wiederhergestellt".into()
+            }
+            (Tamper::NftMissing, "es") => {
+                "se quitaron las reglas del cortafuegos; FamilyLinux las restauró".into()
+            }
+            (Tamper::NftMissing, "fr") => {
+                "les règles du pare-feu ont été supprimées ; FamilyLinux les a rétablies".into()
+            }
+            (Tamper::NftMissing, _) => {
+                "the firewall rules were removed; FamilyLinux restored them".into()
+            }
+        }
+    }
+}
+
+/// `+120`, `-30`.
+fn signed(minutes: i64) -> String {
+    if minutes >= 0 {
+        format!("+{minutes}")
+    } else {
+        minutes.to_string()
+    }
 }
 
 /// Why a login is refused.
@@ -137,7 +261,7 @@ impl Detail {
             LockTestFailed => "lock-test-failed",
             LockFailed => "lock-failed",
             AppMinutesLeft { .. } => "app-minutes-left",
-            Tamper { .. } => "tamper",
+            Tamper(_) => "tamper",
         }
     }
 
@@ -161,7 +285,11 @@ impl Detail {
                 }
                 v
             }
-            Tamper { kind, detail } => vec![("kind", kind.clone()), ("detail", detail.clone())],
+            Tamper(tamper) => {
+                let mut args = tamper.args();
+                args.insert("kind".to_owned(), tamper.kind().to_owned());
+                return args;
+            }
             _ => vec![],
         };
         pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
@@ -300,7 +428,7 @@ impl Detail {
                 format!("{rule}: {}", MinutesLeft(*minutes).text(lang))
             }
 
-            (Tamper { kind, detail }, _) => format!("{kind}: {detail}"),
+            (Tamper(tamper), _) => tamper.text(locale),
         }
     }
 }
@@ -329,6 +457,20 @@ mod tests {
     }
 
     #[test]
+    fn tamper_codes_and_values() {
+        let e = Detail::Tamper(Tamper::ClockJump { minutes: 120 }).entry("sk");
+        assert_eq!(e.code.as_deref(), Some("tamper"));
+        assert_eq!(e.args["kind"], "clock_jump");
+        assert_eq!(e.args["minutes"], "+120");
+        assert_eq!(e.detail, "hodiny počítača sa posunuli o +120 min");
+        let stop = Tamper::UncleanStop {
+            started: Some("10:42".into()),
+        };
+        assert_eq!(stop.args()["started"], "10:42");
+        assert!(Tamper::PamMissing.args().is_empty());
+    }
+
+    #[test]
     fn every_language_has_its_own_text() {
         let all = [
             Detail::TimeUsed,
@@ -347,6 +489,13 @@ mod tests {
             Detail::LockTestOk,
             Detail::LockTestFailed,
             Detail::LockFailed,
+            Detail::Tamper(Tamper::UncleanStop {
+                started: Some("10:42".into()),
+            }),
+            Detail::Tamper(Tamper::UncleanStop { started: None }),
+            Detail::Tamper(Tamper::ClockJump { minutes: -30 }),
+            Detail::Tamper(Tamper::PamMissing),
+            Detail::Tamper(Tamper::NftMissing),
         ];
         for d in &all {
             let en = d.text("en");

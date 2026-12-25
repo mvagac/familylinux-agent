@@ -279,11 +279,7 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
         let children = state.policy().map(|p| child_rules(&p)).unwrap_or_default();
         // our table removed from outside (e.g. `nft flush ruleset`): report it, then build it again
         if applied.as_ref().is_some_and(|a| !a.is_empty()) && !table_exists().await {
-            crate::tamper::report(
-                &state,
-                "nft_missing",
-                "the firewall rules were removed; restored",
-            );
+            crate::tamper::report(&state, familylinux_common::events::Tamper::NftMissing);
             applied = None;
         }
         if applied.as_ref() != Some(&children) {
