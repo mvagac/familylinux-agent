@@ -273,6 +273,11 @@ impl Accountant {
             }
 
             let elsewhere = state.used_elsewhere(&child.child_id, &day);
+            // grants: this computer's, or all computers' as the server says when that is more (an offline code
+            // typed on another computer, a website grant while this one was off)
+            let granted = state
+                .shared_granted(&child.child_id, &day)
+                .map_or(ledger.granted, |shared| shared.max(ledger.granted));
             let in_use = sessions
                 .values()
                 .any(|s| child.uids.contains(&s.uid) && s.in_use());
@@ -294,7 +299,7 @@ impl Accountant {
                 second,
                 ledger.used_ms,
                 elsewhere,
-                ledger.granted,
+                granted,
                 false,
             )
             .remaining()
@@ -338,7 +343,7 @@ impl Accountant {
                 second,
                 ledger.used_ms,
                 elsewhere,
-                ledger.granted,
+                granted,
                 counting,
             );
             b.rules = rule_balances(child, &ledger.rule_ms);

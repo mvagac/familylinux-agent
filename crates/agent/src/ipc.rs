@@ -460,7 +460,13 @@ fn redeem(state: &AgentState, caller_uid: Option<u32>, root: bool, code: &str) -
     info!(child = %redeemed.child_id, seconds, "offline code redeemed");
     state.uplink.send_event(
         "grant.redeemed",
-        serde_json::json!({ "childId": redeemed.child_id, "seconds": seconds }),
+        // the day and an id: the server shares the code's time with the child's other computers, once
+        serde_json::json!({
+            "childId": redeemed.child_id,
+            "seconds": seconds,
+            "day": clock::today(),
+            "grantId": uuid::Uuid::new_v4().to_string(),
+        }),
     );
     let name = policy
         .as_ref()

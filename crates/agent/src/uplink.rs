@@ -626,6 +626,11 @@ fn received(state: &Arc<AgentState>, text: &str, replies: &mpsc::Sender<(&'stati
                 if let (Some(id), Some(day), Some(seconds)) = (id, day, seconds) {
                     state.set_used_elsewhere(id, day, seconds);
                 }
+                // and what was granted on all computers (servers since 2026-12-26)
+                let granted = child.get("grantedSeconds").and_then(Value::as_i64);
+                if let (Some(id), Some(day), Some(granted)) = (id, day, granted) {
+                    state.set_shared_granted(id, day, granted);
+                }
             }
         }
         Some(kind) if kind.starts_with("command.") => {

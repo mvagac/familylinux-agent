@@ -58,6 +58,8 @@ pub struct AgentState {
     pub tamper: crate::tamper::Reported,
     /// Per child: the day and the seconds used that day on the family's other computers (`balance.update`).
     elsewhere: Mutex<HashMap<String, (String, u64)>>,
+    /// Per child: the day and the time granted that day on all the family's computers (`balance.update`).
+    shared_grants: Mutex<HashMap<String, (String, i64)>>,
     commands_rx: Mutex<Option<mpsc::Receiver<Command>>>,
 }
 
@@ -94,6 +96,7 @@ impl AgentState {
             offline_codes: crate::offline_code::Redeemer::default(),
             tamper: crate::tamper::Reported::default(),
             elsewhere: Mutex::new(HashMap::new()),
+            shared_grants: Mutex::new(HashMap::new()),
         }
     }
 
@@ -210,6 +213,43 @@ impl AgentState {
         debug!(
             child = child_id,
             day, seconds, "time used on other computers"
+        );
+    }
+
+    /// Seconds granted to the child on `day` on all the family's computers (the website's grants and offline
+    /// codes, as the server last said; kept in the store). `None`: not known for that day.
+    pub fn shared_granted(&self, child_id: &str, day: &str) -> Option<i64> {
+        let mut known = self.shared_grants.lock().unwrap_or_else(|e| e.into_inner());
+        let (known_day, seconds) = known.entry(child_id.to_owned()).or_insert_with(|| {
+            self.store
+                .get(&granted_key(child_id))
+                .and_then(|v| {
+                    let (d, s) = v.split_once(' ')?;
+                    Some((d.to_owned(), s.parse().ok()?))
+                })
+                .unwrap_or_default()
+        });
+        (known_day == day).then_some(*seconds)
+    }
+
+    /// From the server: the child was granted `seconds` on `day` across the computers. The latest value counts (a
+    /// parent may also take time back).
+    pub fn set_shared_granted(&self, child_id: &str, day: &str, seconds: i64) {
+        let seconds = seconds.clamp(-86_400, 86_400);
+        if self.shared_granted(child_id, day) == Some(seconds) {
+            return;
+        }
+        self.shared_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(child_id.to_owned(), (day.to_owned(), seconds));
+        self.store
+            .set(&granted_key(child_id), &format!("{day} {seconds}"));
+        self.grants_changed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        debug!(
+            child = child_id,
+            day, seconds, "time granted on all computers"
         );
     }
 
@@ -339,6 +379,11 @@ fn session_status(s: &SessionSnapshot) -> SessionStatus {
     }
 }
 
+/// Store key of the time granted on all computers: `<day> <seconds>`.
+fn granted_key(child_id: &str) -> String {
+    format!("granted:{child_id}")
+}
+
 /// Store key of the time used on other computers: `<day> <seconds>`.
 fn elsewhere_key(child_id: &str) -> String {
     format!("elsewhere:{child_id}")
@@ -398,6 +443,19 @@ mod tests {
         let policy =
             Policy::from_json(include_str!("../../../examples/policy.json")).expect("example");
         AgentState::with_store(AgentConfig::default(), Some(policy), Store::in_memory())
+    }
+
+    #[test]
+    fn time_granted_on_all_computers_is_kept() {
+        let state = state();
+        assert_eq!(state.shared_granted("c1", "2026-12-25"), None);
+        state.set_shared_granted("c1", "2026-12-25", 1800);
+        // a parent took time back: the latest value counts
+        state.set_shared_granted("c1", "2026-12-25", 900);
+        assert_eq!(state.shared_granted("c1", "2026-12-25"), Some(900));
+        state.shared_grants.lock().expect("test").clear();
+        assert_eq!(state.shared_granted("c1", "2026-12-25"), Some(900));
+        assert_eq!(state.shared_granted("c1", "2026-12-26"), None);
     }
 
     #[test]
