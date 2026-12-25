@@ -44,6 +44,9 @@ cleanup() {
         case "$answer" in [nN]*) ;; *) pkill -KILL -u "$TEST_USER" 2>/dev/null; sleep 1; userdel --remove "$TEST_USER" 2>/dev/null && echo "Deleted $TEST_USER." ;; esac
     fi
     [ -n "$CREATED_GROUP" ] && groupdel familylinux-child 2>/dev/null && echo "Deleted the group familylinux-child."
+    # kept for a look after a failure
+    [ -f "$D/agent.log" ] && sed 's/\x1b\[[0-9;]*m//g' "$D/agent.log" > /tmp/familylinux-test-agent.log \
+        && chmod 644 /tmp/familylinux-test-agent.log && echo "The agent's log: /tmp/familylinux-test-agent.log"
     rm -rf "$D"
 }
 trap cleanup EXIT
@@ -62,6 +65,13 @@ lookup() {
     echo "${answer:-no answer}"
 }
 child_lookup() { NAME=$1 lookup as_child; }
+# the child's DNS proxy asked directly (as root, not redirected): tells a stale proxy from a bypass of it
+proxy_lookup() {
+    command -v dig >/dev/null || { echo "no dig"; return; }
+    local answer
+    answer=$(dig +short +time=3 +tries=1 -p 5301 @127.0.0.1 "$1" A | grep -E '^[0-9.]+$' | head -1)
+    echo "${answer:-no answer}"
+}
 root_lookup() { NAME=$1 lookup; }
 connect() { # address port → connected, rejected (fast) or timeout
     if as_child timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; then echo connected
@@ -132,9 +142,12 @@ apply $F dns test mode whitelist
 apply $F dns test allow wikipedia.org
 check "whitelist: en.wikipedia.org (allowed)" "$(child_lookup en.wikipedia.org)" "[1-9]*.[0-9]*.[0-9]*.[0-9]*"
 check "whitelist: example.com (not allowed)" "$(child_lookup example.com)" "0.0.0.0"
+check "whitelist: the proxy itself, example.com" "$(proxy_lookup example.com)" "0.0.0.0"
 apply $F dns test mode blocklist
 apply $F internet test off
 check "internet off: example.com" "$(child_lookup example.com)" "0.0.0.0"
+check "internet off: the proxy itself, example.com" "$(proxy_lookup example.com)" "0.0.0.0"
+nft list table inet familylinux > /tmp/familylinux-test-nft.txt 2>&1 && chmod 644 /tmp/familylinux-test-nft.txt
 check "internet off: TCP $EXAMPLE_IP:443" "$(connect "$EXAMPLE_IP" 443)" rejected
 apply $F internet test on
 check "internet on: TCP $EXAMPLE_IP:443" "$(connect "$EXAMPLE_IP" 443)" connected
@@ -167,5 +180,5 @@ TEXT
     ;;
 esac
 echo "App enforcement log:"
-sed 's/\x1b\[[0-9;]*m//g' "$D/agent.log" | grep -E 'kind="app|app closed|refused to start|exec guard|cannot|failed' | tail -20
+sed 's/\x1b\[[0-9;]*m//g' "$D/agent.log" | grep -E 'kind="app|app closed|refused to start|exec guard|DNS proxy|firewall|tamper|cannot|failed' | tail -30
 [ "$FAILED" = 0 ]

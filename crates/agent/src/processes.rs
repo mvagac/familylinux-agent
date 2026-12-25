@@ -230,6 +230,17 @@ impl Tracker {
         }
     }
 
+    /// Reads the process again; publishes at once when its app changed (a new app started, or it became another).
+    fn reexamine(&mut self, tgid: u32) {
+        let new = self.examine(tgid);
+        let new_app = new.as_ref().and_then(|t| t.app.clone());
+        let old = match new {
+            Some(t) => self.procs.insert(tgid, t),
+            None => self.procs.remove(&tgid),
+        };
+        self.dirty |= old.and_then(|t| t.app) != new_app;
+    }
+
     fn handle(&mut self, event: ProcEvent) {
         match event {
             // a new process starts as a copy of its parent, until it execs
@@ -240,7 +251,11 @@ impl Tracker {
                 child_pid,
                 child_tgid,
             } if child_pid == child_tgid => {
-                if let Some(parent) = self.procs.get(&parent_tgid) {
+                if self.procs.contains_key(&child_tgid) {
+                    // events come per CPU and may be out of order: the child's exec was handled first (or the
+                    // pid is reused). A copy of the parent would hide the app it became: read it instead.
+                    self.reexamine(child_tgid);
+                } else if let Some(parent) = self.procs.get(&parent_tgid) {
                     let child = Tracked {
                         start: 0,
                         ..parent.clone()
@@ -251,16 +266,7 @@ impl Tracker {
             }
             ProcEvent::Exec { tgid, .. }
             | ProcEvent::Uid { tgid, .. }
-            | ProcEvent::Comm { tgid, .. } => {
-                let new = self.examine(tgid);
-                let new_app = new.as_ref().and_then(|t| t.app.as_ref());
-                let old = match new.clone() {
-                    Some(t) => self.procs.insert(tgid, t),
-                    None => self.procs.remove(&tgid),
-                };
-                // publish at once when the process's app changed (a new app started, or it became another)
-                self.dirty |= old.as_ref().and_then(|t| t.app.as_ref()) != new_app;
-            }
+            | ProcEvent::Comm { tgid, .. } => self.reexamine(tgid),
             ProcEvent::Exit { pid, tgid } if pid == tgid => {
                 self.dirty |= self.procs.remove(&tgid).is_some_and(|t| t.app.is_some());
             }
@@ -407,5 +413,39 @@ mod tests {
         assert!(tracker.dirty, "the new app waits for the next resync");
         tracker.publish(&state);
         assert!(state.apps.borrow()[&uid].contains_key("minecraft"));
+    }
+
+    #[test]
+    fn a_late_fork_event_does_not_hide_the_app() {
+        use std::os::unix::process::CommandExt;
+        let own = std::process::id();
+        let uid = procfs::read(Path::new("/proc"), own).expect("self").uid;
+        let catalog = familylinux_common::policy::default_catalog();
+        let mut tracker = Tracker::new(
+            Path::new("/proc"),
+            Users::Only(HashSet::from([uid])),
+            &catalog,
+        );
+        let state = AgentState::new(Default::default(), None);
+        tracker.resync(&state);
+        let mut game = std::process::Command::new("sleep")
+            .arg0("net.minecraft.client.main.Main")
+            .arg("30")
+            .spawn()
+            .expect("sleep");
+        // the exec event first, then the fork that came before it
+        tracker.handle(ProcEvent::Exec {
+            pid: game.id(),
+            tgid: game.id(),
+        });
+        tracker.handle(ProcEvent::Fork {
+            parent_tgid: own,
+            child_pid: game.id(),
+            child_tgid: game.id(),
+        });
+        let app = tracker.procs.get(&game.id()).and_then(|t| t.app.clone());
+        let _ = game.kill();
+        let _ = game.wait();
+        assert_eq!(app.map(|a| a.id), Some("minecraft".into()));
     }
 }
