@@ -190,7 +190,12 @@ fn ask_code(tool: Tool, title: &str, prompt: &str) -> anyhow::Result<Option<Stri
             .output(),
     }
     .context("cannot open the window")?;
+    // closing the window is exit status 1; what the tool says goes on (to a log when started by the button)
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
     if !output.status.success() {
+        eprintln!("the window ended: {}", output.status);
         return Ok(None);
     }
     Ok(Some(

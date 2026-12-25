@@ -344,7 +344,10 @@ impl Waiting {
         .unwrap_or_else(|_| Err("not pressed in time".to_owned()));
         match outcome {
             Ok(()) => match open_code_window(&self.connection).await {
-                Ok(pid) => format!("code button pressed: the code window started (pid {pid})"),
+                Ok((pid, display)) => format!(
+                    "code button pressed: the code window started (pid {pid}, {display}; its errors in \
+                     /run/user/<uid>/familylinux-code.log)"
+                ),
                 Err(e) => format!("code button pressed, but the code window did not start: {e:#}"),
             },
             Err(why) => format!("code button not pressed: {why}"),
@@ -359,7 +362,9 @@ fn is_press(id: u32, invoked: u32, key: &str) -> bool {
 
 /// Starts `familylinux code` in the graphical session: its variables come from the notification server's process
 /// (which is on this session's screen); the caller runs as the session's user.
-async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<u32> {
+/// Returns its pid and which display it got (for the agent's log: names and values of DISPLAY, WAYLAND_DISPLAY,
+/// XDG_SESSION_TYPE; nothing secret). Its error output goes to `familylinux-code.log` in the runtime directory.
+async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<(u32, String)> {
     let bus = zbus::fdo::DBusProxy::new(connection).await?;
     let pid = bus
         .get_connection_unix_process_id(zbus::names::BusName::try_from(
@@ -370,6 +375,34 @@ async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<u32> 
     let environ = std::fs::read(format!("/proc/{pid}/environ"))
         .context("cannot read the session's environment")?;
     let session = session_vars(&environ);
+    let display = session
+        .iter()
+        .filter(|(name, _)| {
+            [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XDG_SESSION_TYPE",
+                "XAUTHORITY",
+            ]
+            .contains(&name.as_str())
+        })
+        .map(|(name, value)| {
+            if name == "XAUTHORITY" {
+                format!("{name} set")
+            } else {
+                format!("{name}={value}")
+            }
+        })
+        .collect::<Vec<_>>();
+    let display = if display.is_empty() {
+        format!("no display variables in process {pid}")
+    } else {
+        display.join(" ")
+    };
+    let errors = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|dir| PathBuf::from(dir).join("familylinux-code.log"))
+        .and_then(|path| std::fs::File::create(path).ok())
+        .map_or_else(Stdio::null, Stdio::from);
     let cli = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("familylinux")))
@@ -381,7 +414,7 @@ async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<u32> 
         .envs(session)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(errors)
         .kill_on_drop(false)
         .process_group(0);
     for name in ["HOME", "USER", "LOGNAME", "PATH", "XDG_RUNTIME_DIR"] {
@@ -395,7 +428,8 @@ async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<u32> 
         command.env("FAMILYLINUX_SOCKET", socket);
     }
     let child = command.spawn().context("cannot start familylinux code")?;
-    child.id().context("familylinux code ended at once")
+    let pid = child.id().context("familylinux code ended at once")?;
+    Ok((pid, display))
 }
 
 /// The graphical session's variables out of a NUL-separated environment.
