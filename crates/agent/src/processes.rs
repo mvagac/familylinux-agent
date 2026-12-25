@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
-use crate::apps::{App, DesktopIndex, Identifier, resolve};
+use crate::apps::{App, DesktopIndex, Identifier, Source, resolve};
 use crate::proc_events::{ProcEvent, ProcEvents};
 use crate::procfs::{self, ProcInfo};
 use crate::state::{AgentState, Shutdown};
@@ -220,7 +220,15 @@ impl Tracker {
 
     fn identify(&self, info: ProcInfo) -> Tracked {
         let parent = self.procs.get(&info.ppid).and_then(|p| p.app.as_ref());
-        let app = resolve(self.identifier.identify(&info), parent);
+        let own = self.identifier.identify(&info);
+        // a program hidden in the background (an app store's update checks) is no app, unless a rule names it
+        let app = if own.as_ref().is_none_or(|a| a.source != Source::Catalog)
+            && self.identifier.is_background(&info)
+        {
+            None
+        } else {
+            resolve(own, parent)
+        };
         Tracked {
             start: info.start,
             uid: info.uid,

@@ -8,9 +8,13 @@
 //! 4. the **`.desktop` file** whose `Exec=` runs this executable;
 //! 5. otherwise the app of the parent process (helpers of an app belong to it).
 //!
-//! Background services of the user (`session.slice`, `background.slice`) are never apps.
+//! Background services of the user (`session.slice`, `background.slice`) are never apps, and neither are
+//! programs running hidden in the background ([`Identifier::is_background`]): a GNOME app started as a service
+//! (`--gapplication-service`, e.g. GNOME Software's update checks at every login) or a login autostart entry
+//! hidden from the menu (`NoDisplay=true` in `/etc/xdg/autostart`, `~/.config/autostart`). Autostart entries
+//! that are apps (Steam, Discord) stay apps.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use familylinux_common::policy::{AppDefinition, MatchRule};
@@ -110,6 +114,28 @@ impl Identifier {
 
     pub fn set_desktop_index(&mut self, desktop: DesktopIndex) {
         self.desktop = desktop;
+    }
+
+    /// A program running hidden in the background (see the module doc): not an app, and its children do not
+    /// inherit one. A catalog rule of the parent still wins (checked by the caller).
+    pub fn is_background(&self, p: &ProcInfo) -> bool {
+        if p.cmdline
+            .iter()
+            .skip(1)
+            .any(|a| a == "--gapplication-service")
+        {
+            return true;
+        }
+        if let Some(id) = autostart_id_from_cgroup(&p.cgroup) {
+            if self.desktop.hidden_autostart.contains(&id) {
+                return true;
+            }
+        }
+        // desktops without systemd's autostart units (Cinnamon, MATE, XFCE): the autostart entry's command line
+        self.desktop
+            .hidden_autostart_commands
+            .iter()
+            .any(|command| same_command(command, &p.cmdline))
     }
 
     /// The process's own app, without looking at the parent. `None` also for user services.
@@ -263,6 +289,30 @@ pub fn app_id_from_cgroup(cgroup: &str) -> Option<String> {
     None
 }
 
+/// The desktop id of a systemd autostart unit (`app-org.gnome.Software@autostart.service`, made by
+/// systemd-xdg-autostart-generator, used by GNOME and KDE).
+fn autostart_id_from_cgroup(cgroup: &str) -> Option<String> {
+    cgroup.rsplit('/').find_map(|part| {
+        let id = part
+            .strip_prefix("app-")?
+            .strip_suffix("@autostart.service")?;
+        Some(id.replace("\\x2d", "-"))
+    })
+}
+
+/// A hidden autostart entry's command (with arguments) against a process's command line: the same program
+/// (by its name) and the same arguments.
+fn same_command(command: &[String], cmdline: &[String]) -> bool {
+    let (Some(program), Some(running)) = (command.first(), cmdline.first()) else {
+        return false;
+    };
+    basename_str(program) == basename_str(running) && command[1..] == cmdline[1..]
+}
+
+fn basename_str(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// Applications from `.desktop` files.
 #[derive(Debug, Default)]
 pub struct DesktopIndex {
@@ -270,6 +320,10 @@ pub struct DesktopIndex {
     pub entries: HashMap<String, DesktopEntry>,
     /// Executable basename → desktop id.
     pub by_exec: HashMap<String, String>,
+    /// Ids of the login autostart entries hidden from the menu (`NoDisplay=true`): background services.
+    pub hidden_autostart: HashSet<String>,
+    /// Their commands, when they have arguments (a bare program name could also be the app started by hand).
+    pub hidden_autostart_commands: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,6 +367,7 @@ impl DesktopIndex {
             dirs.push(home.join(".local/share/flatpak/exports/share/applications"));
         }
         let mut index = Self::default();
+        index.load_autostart(homes);
         for dir in dirs {
             let Ok(files) = std::fs::read_dir(&dir) else {
                 continue;
@@ -334,6 +389,43 @@ impl DesktopIndex {
             }
         }
         index
+    }
+
+    /// The login autostart entries hidden from the menu; a user's own entry replaces the system's of the same id.
+    fn load_autostart(&mut self, homes: &[PathBuf]) {
+        let mut entries: HashMap<String, Option<Vec<String>>> = HashMap::new();
+        let dirs = std::iter::once(PathBuf::from("/etc/xdg/autostart"))
+            .chain(homes.iter().map(|h| h.join(".config/autostart")));
+        for dir in dirs {
+            let Ok(files) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                let Some(id) = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix(".desktop"))
+                else {
+                    continue;
+                };
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    entries.insert(id.to_owned(), hidden_autostart_command(&text));
+                }
+            }
+        }
+        for (id, command) in entries {
+            if let Some(command) = command {
+                self.add_hidden_autostart(&id, command);
+            }
+        }
+    }
+
+    pub fn add_hidden_autostart(&mut self, id: &str, command: Vec<String>) {
+        if command.len() > 1 {
+            self.hidden_autostart_commands.push(command);
+        }
+        self.hidden_autostart.insert(id.to_owned());
     }
 
     pub fn add(&mut self, id: &str, entry: DesktopEntry) {
@@ -383,6 +475,40 @@ pub fn parse_desktop_entry(text: &str) -> Option<DesktopEntry> {
         category: category_of(&categories).into(),
         visible,
     })
+}
+
+/// An autostart entry's command, split into words without the field codes (`%U`), if it is hidden from the menu
+/// (`NoDisplay=true`) and enabled; `None` otherwise.
+pub fn hidden_autostart_command(text: &str) -> Option<Vec<String>> {
+    let mut in_entry = false;
+    let (mut exec, mut hidden_from_menu) = (None, false);
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "Exec" => exec = Some(value.trim().to_owned()),
+            "NoDisplay" => hidden_from_menu = value.trim() == "true",
+            "Hidden" if value.trim() == "true" => return None,
+            _ => {}
+        }
+    }
+    if !hidden_from_menu {
+        return None;
+    }
+    let words: Vec<String> = exec?
+        .split_whitespace()
+        .filter(|w| !(w.len() == 2 && w.starts_with('%')))
+        .map(|w| w.trim_matches('"').to_owned())
+        .collect();
+    (!words.is_empty()).then_some(words)
 }
 
 /// The program an `Exec=` line runs: the first word that is not `env` or a `VAR=value`.
@@ -665,6 +791,85 @@ mod tests {
             index.entries.len(),
             3,
             "still known by id, for cgroup names"
+        );
+    }
+
+    #[test]
+    fn background_programs_are_no_apps() {
+        let mut id = identifier();
+        let mut desktop = DesktopIndex::default();
+        desktop.add_hidden_autostart("org.gnome.Software", vec!["gnome-software".into()]);
+        desktop.add_hidden_autostart(
+            "update-notifier",
+            vec!["/usr/bin/updater".into(), "--background".into()],
+        );
+        id.set_desktop_index(desktop);
+        let user = "/user.slice/user-1001.slice/user@1001.service/app.slice";
+        // a GNOME app started as a service, wherever it runs
+        assert!(id.is_background(&proc(
+            "/usr/bin/gnome-software",
+            &["/usr/bin/gnome-software", "--gapplication-service"],
+            SESSION,
+        )));
+        // systemd's autostart unit of a hidden entry (GNOME, KDE)
+        assert!(id.is_background(&proc(
+            "/usr/bin/gnome-software",
+            &["/usr/bin/gnome-software"],
+            &format!("{user}/app-org.gnome.Software@autostart.service"),
+        )));
+        // the hidden entry's command line (Cinnamon, MATE, XFCE start autostart entries themselves)
+        assert!(id.is_background(&proc(
+            "/usr/bin/updater",
+            &["updater", "--background"],
+            SESSION,
+        )));
+        // the same program started by hand, and a bare command: an app
+        assert!(!id.is_background(&proc("/usr/bin/updater", &["updater"], SESSION)));
+        assert!(!id.is_background(&proc(
+            "/usr/bin/gnome-software",
+            &["gnome-software"],
+            &format!("{user}/app-gnome-org.gnome.Software-12.scope"),
+        )));
+        // the option only counts as an argument
+        assert!(!id.is_background(&proc(
+            "/usr/bin/firefox",
+            &["firefox", "https://example.com/--gapplication-service"],
+            SESSION,
+        )));
+    }
+
+    #[test]
+    fn autostart_entries() {
+        let hidden = "[Desktop Entry]\nType=Application\nName=Software\n\
+                      Exec=/usr/bin/gnome-software --gapplication-service %U\nNoDisplay=true\n";
+        assert_eq!(
+            hidden_autostart_command(hidden),
+            Some(vec![
+                "/usr/bin/gnome-software".to_string(),
+                "--gapplication-service".to_string()
+            ])
+        );
+        // an app that starts at login (shown in the menu) and a disabled entry: not background services
+        assert_eq!(
+            hidden_autostart_command(
+                "[Desktop Entry]\nType=Application\nName=Steam\nExec=steam -silent\n"
+            ),
+            None
+        );
+        assert_eq!(
+            hidden_autostart_command(&format!("{hidden}Hidden=true\n")),
+            None
+        );
+        assert_eq!(
+            autostart_id_from_cgroup(
+                "/user.slice/user-1001.slice/user@1001.service/app.slice/app-org.gnome.Evolution\\x2dalarm\\x2dnotify@autostart.service"
+            )
+            .as_deref(),
+            Some("org.gnome.Evolution-alarm-notify")
+        );
+        assert_eq!(
+            autostart_id_from_cgroup("/user.slice/user-1001.slice/session-2.scope"),
+            None
         );
     }
 }
