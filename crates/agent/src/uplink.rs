@@ -612,6 +612,22 @@ fn received(state: &Arc<AgentState>, text: &str, replies: &mpsc::Sender<(&'stati
             };
             let _ = replies.try_send(("policy.result", reply));
         }
+        // shared daily time: what each child used today on the family's other computers
+        Some("balance.update") => {
+            for child in payload
+                .get("children")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let id = child.get("childId").and_then(Value::as_str);
+                let day = child.get("day").and_then(Value::as_str);
+                let seconds = child.get("usedElsewhereSeconds").and_then(Value::as_u64);
+                if let (Some(id), Some(day), Some(seconds)) = (id, day, seconds) {
+                    state.set_used_elsewhere(id, day, seconds);
+                }
+            }
+        }
         Some(kind) if kind.starts_with("command.") => {
             let command_id = payload
                 .get("commandId")
@@ -821,6 +837,7 @@ fn heartbeat_payload(state: &AgentState) -> Value {
                 "childId": c.child_id,
                 "loggedIn": c.logged_in,
                 "usedSeconds": c.used_seconds,
+                "usedElsewhereSeconds": c.used_elsewhere_seconds,
                 "remainingSeconds": c.remaining_seconds,
                 "limitSeconds": c.limit_seconds,
                 "outOfTime": c.out_of_time,

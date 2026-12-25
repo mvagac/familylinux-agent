@@ -1567,14 +1567,22 @@ fn print_status(report: &StatusReport) {
             (Some(s), None) => format!("{} left", duration::format(s)),
             (None, None) => "no limit today".into(),
         };
-        let used = match child.limit_seconds {
+        let total = child.used_seconds + child.used_elsewhere_seconds;
+        let mut used = match child.limit_seconds {
             Some(l) => format!(
                 "used {} of {}",
-                duration::format(child.used_seconds),
+                duration::format(total),
                 duration::format(l)
             ),
-            None => format!("used {}", duration::format(child.used_seconds)),
+            None => format!("used {}", duration::format(total)),
         };
+        if child.used_elsewhere_seconds > 0 {
+            used += &format!(
+                " ({} here, {} on other computers)",
+                duration::format(child.used_seconds),
+                duration::format(child.used_elsewhere_seconds)
+            );
+        }
         let login = if child.logged_in {
             "logged in"
         } else {

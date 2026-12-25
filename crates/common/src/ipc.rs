@@ -198,9 +198,12 @@ pub struct ChildStatus {
     /// The screen time left now: the smaller of the quota left and the time until the current window ends.
     /// `None`: no limit today; `Some(0)`: out of time or outside the allowed hours.
     pub remaining_seconds: Option<u64>,
-    /// Screen time counted today.
+    /// Screen time counted today on this computer.
     #[serde(default)]
     pub used_seconds: u64,
+    /// Used today on the family's other computers (shared daily time); counts against the same quota.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub used_elsewhere_seconds: u64,
     /// Today's quota plus grants (`None`: no limit).
     #[serde(default)]
     pub limit_seconds: Option<u64>,
@@ -239,6 +242,10 @@ pub fn encode<T: Serialize>(msg: &T) -> String {
         .unwrap_or_else(|e| format!(r#"{{"response":"error","message":"cannot encode: {e}"}}"#));
     line.push('\n');
     line
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[cfg(test)]
@@ -302,6 +309,7 @@ mod tests {
                 logged_in: true,
                 remaining_seconds: Some(3600),
                 used_seconds: 600,
+                used_elsewhere_seconds: 0,
                 limit_seconds: Some(4200),
                 out_of_time: None,
                 lock_works: Some(true),

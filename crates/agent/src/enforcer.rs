@@ -854,6 +854,7 @@ mod tests {
         Balance {
             day: "2026-12-24".into(),
             used: 0,
+            elsewhere: 0,
             limit: left,
             quota_left: left,
             window_left: None,

@@ -105,7 +105,7 @@ pub enum ServerMessage {
     /// The complete policy; the agent stores it and acknowledges it.
     #[serde(rename = "policy.update")]
     PolicyUpdate(Policy),
-    /// Seconds each child has used today across all devices.
+    /// Per child: the seconds used today on the family's other computers (shared daily time).
     #[serde(rename = "balance.update")]
     BalanceUpdate { children: Vec<ChildBalance> },
     #[serde(rename = "command.grant_time")]
@@ -231,7 +231,7 @@ pub enum TamperKind {
 pub struct ChildBalance {
     pub child_id: String,
     pub day: NaiveDate,
-    pub used_seconds: u64,
+    pub used_elsewhere_seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

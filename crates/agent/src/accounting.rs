@@ -8,6 +8,11 @@
 //! approximation, `docs/agent.md` §3). Nothing counts while the child is out of time (the grace period before
 //! the logout, a session that stays unlocked although it should be locked).
 //!
+//! Shared daily time: one child on several computers of the family has one quota. The server tells each
+//! computer the time the child used today on the others (`balance.update`, [`AgentState::set_used_elsewhere`]);
+//! it counts against the quota here as well. The last value is kept (also over a restart), so a computer
+//! without internet does not hand out the whole quota again.
+//!
 //! The day is the computer's local date. The monotonic clock does not run during suspend, and a changed wall
 //! clock neither adds nor removes counted time (only which day it belongs to).
 
@@ -39,11 +44,13 @@ const CLOCK_JUMP: i64 = 120;
 pub struct Balance {
     /// `YYYY-MM-DD`.
     pub day: String,
-    /// Counted today, seconds.
+    /// Counted today on this computer, seconds.
     pub used: u64,
+    /// Used today on the family's other computers, as the server last said.
+    pub elsewhere: u64,
     /// Today's quota plus grants (`None`: no limit).
     pub limit: Option<u64>,
-    /// `limit - used` (`None`: no limit).
+    /// `limit - used - elsewhere` (`None`: no limit).
     pub quota_left: Option<u64>,
     /// Until the current time window ends (`None`: no windows; `Some(0)`: outside the windows).
     pub window_left: Option<u64>,
@@ -117,13 +124,38 @@ impl Balance {
 /// child id → balance.
 pub type Balances = BTreeMap<String, Balance>;
 
-/// The balance from the policy and the ledger.
+/// The balance from the policy and the ledger (nothing used on other computers).
+#[cfg(test)]
 pub fn balance(
     child: &ChildPolicy,
     day: &str,
     weekday: chrono::Weekday,
     second_of_day: u32,
     used_ms: u64,
+    granted: i64,
+    counting: bool,
+) -> Balance {
+    shared_balance(
+        child,
+        day,
+        weekday,
+        second_of_day,
+        used_ms,
+        0,
+        granted,
+        counting,
+    )
+}
+
+/// The balance from the policy, the ledger and the time used on the other computers (`elsewhere`, seconds).
+#[allow(clippy::too_many_arguments)]
+pub fn shared_balance(
+    child: &ChildPolicy,
+    day: &str,
+    weekday: chrono::Weekday,
+    second_of_day: u32,
+    used_ms: u64,
+    elsewhere: u64,
     granted: i64,
     counting: bool,
 ) -> Balance {
@@ -135,8 +167,9 @@ pub fn balance(
     Balance {
         day: day.to_owned(),
         used,
+        elsewhere,
         limit,
-        quota_left: limit.map(|l| l.saturating_sub(used)),
+        quota_left: limit.map(|l| l.saturating_sub(used + elsewhere)),
         window_left: child.window_left(weekday, second_of_day),
         counting,
         rules: Vec::new(),
@@ -239,6 +272,7 @@ impl Accountant {
                     });
             }
 
+            let elsewhere = state.used_elsewhere(&child.child_id, &day);
             let in_use = sessions
                 .values()
                 .any(|s| child.uids.contains(&s.uid) && s.in_use());
@@ -253,12 +287,13 @@ impl Accountant {
                 .any(|a| COUNTS_WHILE_IDLE.contains(&a.category.as_str()));
             // out of time (logged out after the grace period, or locked): not counted, so that a grant of
             // 30 min gives 30 min
-            let out_of_time = balance(
+            let out_of_time = shared_balance(
                 child,
                 &day,
                 weekday,
                 second,
                 ledger.used_ms,
+                elsewhere,
                 ledger.granted,
                 false,
             )
@@ -296,12 +331,13 @@ impl Accountant {
                     }
                 }
             }
-            let mut b = balance(
+            let mut b = shared_balance(
                 child,
                 &day,
                 weekday,
                 second,
                 ledger.used_ms,
+                elsewhere,
                 ledger.granted,
                 counting,
             );
@@ -378,6 +414,20 @@ mod tests {
         let mut child = ChildPolicy::new("c1", vec![1001]);
         child.daily_quota = DailyQuota([("default".to_string(), Some(3600))].into());
         child
+    }
+
+    #[test]
+    fn time_used_on_other_computers_counts_against_the_quota() {
+        let b = shared_balance(&child(), "d", Weekday::Mon, 0, 600_000, 1200, 0, true);
+        assert_eq!(
+            (b.used, b.elsewhere, b.remaining()),
+            (600, 1200, Some(1800))
+        );
+        let b = shared_balance(&child(), "d", Weekday::Mon, 0, 600_000, 3500, 0, true);
+        assert_eq!((b.remaining(), b.out_of_time()), (Some(0), Some("quota")));
+        // a grant here adds to the shared quota
+        let b = shared_balance(&child(), "d", Weekday::Mon, 0, 600_000, 3500, 900, true);
+        assert_eq!(b.remaining(), Some(400));
     }
 
     #[test]

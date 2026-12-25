@@ -14,6 +14,7 @@ use familylinux_common::ipc::{
 };
 use familylinux_common::policy::Policy;
 use tokio::sync::{mpsc, watch};
+use tracing::debug;
 
 use crate::accounting::Balances;
 use crate::enforcer::Command;
@@ -55,6 +56,8 @@ pub struct AgentState {
     pub offline_codes: crate::offline_code::Redeemer,
     /// Signs of tampering reported lately (`crate::tamper`).
     pub tamper: crate::tamper::Reported,
+    /// Per child: the day and the seconds used that day on the family's other computers (`balance.update`).
+    elsewhere: Mutex<HashMap<String, (String, u64)>>,
     commands_rx: Mutex<Option<mpsc::Receiver<Command>>>,
 }
 
@@ -90,6 +93,7 @@ impl AgentState {
             uplink: crate::uplink::Uplink::new(None),
             offline_codes: crate::offline_code::Redeemer::default(),
             tamper: crate::tamper::Reported::default(),
+            elsewhere: Mutex::new(HashMap::new()),
         }
     }
 
@@ -174,6 +178,41 @@ impl AgentState {
         Ok(())
     }
 
+    /// Seconds the child used on `day` on the family's other computers, as the server last said (kept in the
+    /// store, so also after a restart without internet).
+    pub fn used_elsewhere(&self, child_id: &str, day: &str) -> u64 {
+        let mut known = self.elsewhere.lock().unwrap_or_else(|e| e.into_inner());
+        let (known_day, seconds) = known.entry(child_id.to_owned()).or_insert_with(|| {
+            self.store
+                .get(&elsewhere_key(child_id))
+                .and_then(|v| {
+                    let (d, s) = v.split_once(' ')?;
+                    Some((d.to_owned(), s.parse().ok()?))
+                })
+                .unwrap_or_default()
+        });
+        if known_day == day { *seconds } else { 0 }
+    }
+
+    /// From the server: the child used `seconds` on `day` on the other computers. Time used does not shrink
+    /// within a day, so a smaller number for the same day (a report the server has not received yet) is ignored.
+    pub fn set_used_elsewhere(&self, child_id: &str, day: &str, seconds: u64) {
+        let seconds = seconds.min(86_400);
+        // loads the saved value first
+        if self.used_elsewhere(child_id, day) >= seconds {
+            return;
+        }
+        let mut known = self.elsewhere.lock().unwrap_or_else(|e| e.into_inner());
+        known.insert(child_id.to_owned(), (day.to_owned(), seconds));
+        drop(known);
+        self.store
+            .set(&elsewhere_key(child_id), &format!("{day} {seconds}"));
+        debug!(
+            child = child_id,
+            day, seconds, "time used on other computers"
+        );
+    }
+
     /// The status for a caller: root sees every child, anyone else only the child with their uid.
     pub fn status_report(&self, caller_uid: Option<u32>) -> StatusReport {
         let policy = self.policy();
@@ -197,6 +236,7 @@ impl AgentState {
                                 .any(|s| c.uids.contains(&s.uid) && s.is_interactive()),
                             remaining_seconds: balance.and_then(|b| b.remaining()),
                             used_seconds: balance.map_or(0, |b| b.used),
+                            used_elsewhere_seconds: balance.map_or(0, |b| b.elsewhere),
                             limit_seconds: balance.and_then(|b| b.limit),
                             out_of_time: balance.and_then(|b| b.out_of_time()).map(str::to_owned),
                             app_limits: balance
@@ -299,6 +339,11 @@ fn session_status(s: &SessionSnapshot) -> SessionStatus {
     }
 }
 
+/// Store key of the time used on other computers: `<day> <seconds>`.
+fn elsewhere_key(child_id: &str) -> String {
+    format!("elsewhere:{child_id}")
+}
+
 /// The key under which the result of the last lock test is kept (`ok` or `failed`).
 pub fn lock_test_key(child_id: &str) -> String {
     format!("lock_test.{child_id}")
@@ -353,6 +398,24 @@ mod tests {
         let policy =
             Policy::from_json(include_str!("../../../examples/policy.json")).expect("example");
         AgentState::with_store(AgentConfig::default(), Some(policy), Store::in_memory())
+    }
+
+    #[test]
+    fn time_used_on_other_computers_is_kept() {
+        let state = state();
+        assert_eq!(state.used_elsewhere("c1", "2026-12-25"), 0);
+        state.set_used_elsewhere("c1", "2026-12-25", 1200);
+        // a smaller number the same day (a report not in yet) does not give time back
+        state.set_used_elsewhere("c1", "2026-12-25", 600);
+        assert_eq!(state.used_elsewhere("c1", "2026-12-25"), 1200);
+        // after a restart: from the store
+        state.elsewhere.lock().expect("test").clear();
+        assert_eq!(state.used_elsewhere("c1", "2026-12-25"), 1200);
+        // another day starts at 0
+        assert_eq!(state.used_elsewhere("c1", "2026-12-26"), 0);
+        state.set_used_elsewhere("c1", "2026-12-26", 300);
+        assert_eq!(state.used_elsewhere("c1", "2026-12-26"), 300);
+        assert_eq!(state.used_elsewhere("c1", "2026-12-25"), 0);
     }
 
     #[test]
