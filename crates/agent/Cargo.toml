@@ -58,6 +58,9 @@ assets = [
     ["../../packaging/pam-config", "usr/share/pam-configs/familylinux", "644"],
     # the menu entry: time left and the offline-code window (familylinux code)
     ["../../packaging/familylinux.desktop", "usr/share/applications/familylinux.desktop", "644"],
+    # the tray icon, started at login (familylinux tray; it ends for accounts that are not a child's)
+    ["../../packaging/familylinux-tray.desktop", "etc/xdg/autostart/familylinux-tray.desktop", "644"],
+    ["../../packaging/familylinux.svg", "usr/share/icons/hicolor/scalable/apps/familylinux.svg", "644"],
 ]
 
 # the unit packaging/familylinux-agent.service: enabled and started on install, restarted after an upgrade

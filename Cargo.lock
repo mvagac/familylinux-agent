@@ -471,7 +471,10 @@ dependencies = [
  "chrono",
  "clap",
  "familylinux-common",
+ "futures-util",
  "serde_json",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]

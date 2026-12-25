@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 mod code_window;
+mod tray;
 
 use anyhow::{Context, bail};
 use chrono::{Local, NaiveDate, Weekday};
@@ -171,6 +172,9 @@ enum Command {
     /// A window with the time left today and a field for a code from a parent (zenity or kdialog). Also in the
     /// menu ("FamilyLinux") and on the agent's notifications ("Enter a code").
     Code,
+    /// A tray icon with the time left today; a click opens the code window. Started at login for children
+    /// (not on GNOME yet).
+    Tray,
     /// Connect this computer to the website (needs sudo). The code is shown on the website.
     Enroll {
         /// The pairing code, e.g. ABCD-EFGH
@@ -480,6 +484,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Redeem { code } => ok(ask(socket, &IpcRequest::Redeem { code })?)?,
         Command::Code => code_window::run(socket)?,
+        Command::Tray => tray::run(socket)?,
         Command::Enroll { code, server } => ok(ask(socket, &IpcRequest::Enroll { code, server })?)?,
         Command::Unenroll => ok(ask(socket, &IpcRequest::Unenroll)?)?,
         Command::PamCheck { .. } => unreachable!("handled in main"),

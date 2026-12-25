@@ -55,6 +55,8 @@ pub enum Message<'a> {
     CodeNeedsWebsite,
     /// A code typed on a computer without rules.
     CodeNoRules,
+    /// The tray icon's tooltip, under the time left.
+    TrayHint,
 }
 
 /// The language to use for a locale like `sk`, `sk_SK.UTF-8` or `de-AT`.
@@ -171,6 +173,11 @@ impl Message<'_> {
             (FromParent, "es") => "Mensaje de tus padres".into(),
             (FromParent, "fr") => "Message de tes parents".into(),
             (FromParent, _) => "Message from your parent".into(),
+            (TrayHint, "sk") => "Kliknutím zadáš kód od rodiča.".into(),
+            (TrayHint, "de") => "Klicke, um einen Code von deinen Eltern einzugeben.".into(),
+            (TrayHint, "es") => "Haz clic para introducir un código de tus padres.".into(),
+            (TrayHint, "fr") => "Clique pour saisir un code de tes parents.".into(),
+            (TrayHint, _) => "Click to enter a code from a parent.".into(),
             (EnterCode, "sk") => "Zadať kód".into(),
             (EnterCode, "de") => "Code eingeben".into(),
             (EnterCode, "es") => "Introducir un código".into(),
@@ -277,6 +284,7 @@ mod tests {
             CodeTooMany,
             CodeNeedsWebsite,
             CodeNoRules,
+            TrayHint,
         ]
     }
 

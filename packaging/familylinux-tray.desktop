@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=FamilyLinux tray icon
+Name[sk]=Ikona FamilyLinux na paneli
+Name[de]=FamilyLinux-Symbol in der Leiste
+Name[es]=Icono de FamilyLinux en la barra
+Name[fr]=Icône FamilyLinux dans la barre
+Comment=Time left today; a click opens the window for a code from a parent
+Comment[sk]=Dnešný zostávajúci čas; kliknutím sa otvorí okno na kód od rodiča
+Comment[de]=Die heute verbleibende Zeit; ein Klick öffnet das Fenster für einen Code deiner Eltern
+Comment[es]=El tiempo que te queda hoy; un clic abre la ventana para un código de tus padres
+Comment[fr]=Le temps restant aujourd'hui ; un clic ouvre la fenêtre pour un code de tes parents
+Exec=familylinux tray
+Icon=familylinux
+Terminal=false
+NoDisplay=true
+# GNOME shows tray icons only with an extension: later
+NotShowIn=GNOME;
+X-GNOME-Autostart-enabled=true

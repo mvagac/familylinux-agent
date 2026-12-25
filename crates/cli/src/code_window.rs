@@ -75,7 +75,7 @@ pub fn run(socket: &Path) -> anyhow::Result<()> {
 }
 
 /// The line above the field: the child's time left today. `None`: the account is not a child's.
-fn intro(status: &StatusReport, uid: u32) -> Option<String> {
+pub(crate) fn intro(status: &StatusReport, uid: u32) -> Option<String> {
     let child = status.children.iter().find(|c| c.uids.contains(&uid))?;
     let locale = status.locale.as_str();
     Some(match child.remaining_seconds {
@@ -122,11 +122,14 @@ fn single_instance() -> anyhow::Result<Option<Lock>> {
     Ok(None)
 }
 
-/// Whether the process id is a running `familylinux` (a reused id is another program).
+/// Whether the process id is a running `familylinux code` (a reused id is another program, or the tray icon).
 fn window_runs(pid: &str) -> bool {
     pid.parse::<u32>().is_ok_and(|pid| {
-        std::fs::read_to_string(format!("/proc/{pid}/comm"))
-            .is_ok_and(|comm| comm.trim() == "familylinux")
+        std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
+            let mut args = cmdline.split(|b| *b == 0);
+            let program = args.next().unwrap_or_default();
+            program.ends_with(b"familylinux") && args.any(|arg| arg == b"code")
+        })
     })
 }
 
