@@ -69,6 +69,9 @@ pub enum Tamper {
     PamMissing,
     /// The firewall rules were removed (and restored).
     NftMissing,
+    /// The child's session was marked locked (logind's `LockedHint`) while the desktop's screen locker was not
+    /// active: screen time would stop counting. The agent cleared the mark. `child`: the child's name.
+    FakeLock { child: String },
 }
 
 impl Tamper {
@@ -78,6 +81,7 @@ impl Tamper {
             Tamper::ClockJump { .. } => "clock_jump",
             Tamper::PamMissing => "pam_missing",
             Tamper::NftMissing => "nft_missing",
+            Tamper::FakeLock { .. } => "fake_lock",
         }
     }
 
@@ -92,6 +96,9 @@ impl Tamper {
             }
             Tamper::ClockJump { minutes } => {
                 args.insert("minutes".to_owned(), signed(*minutes));
+            }
+            Tamper::FakeLock { child } => {
+                args.insert("child".to_owned(), child.clone());
             }
             _ => {}
         }
@@ -172,6 +179,23 @@ impl Tamper {
             (Tamper::NftMissing, _) => {
                 "the firewall rules were removed; FamilyLinux restored them".into()
             }
+            (Tamper::FakeLock { child }, "sk") => format!(
+                "relácia {child} bola označená ako zamknutá, hoci obrazovka zamknutá nebola; FamilyLinux to zrušil"
+            ),
+            (Tamper::FakeLock { child }, "de") => format!(
+                "die Sitzung von {child} wurde als gesperrt markiert, obwohl der Bildschirm nicht gesperrt war; \
+                 FamilyLinux hat das rückgängig gemacht"
+            ),
+            (Tamper::FakeLock { child }, "es") => format!(
+                "la sesión de {child} se marcó como bloqueada sin que la pantalla lo estuviera; FamilyLinux lo deshizo"
+            ),
+            (Tamper::FakeLock { child }, "fr") => format!(
+                "la session de {child} a été marquée comme verrouillée alors que l'écran ne l'était pas ; \
+                 FamilyLinux l'a annulé"
+            ),
+            (Tamper::FakeLock { child }, _) => format!(
+                "{child}'s session was marked as locked while the screen was not; FamilyLinux undid it"
+            ),
         }
     }
 }
@@ -468,6 +492,13 @@ mod tests {
         };
         assert_eq!(stop.args()["started"], "10:42");
         assert!(Tamper::PamMissing.args().is_empty());
+        let fake = Tamper::FakeLock {
+            child: "Julko".into(),
+        };
+        assert_eq!(
+            (fake.kind(), fake.args()["child"].as_str()),
+            ("fake_lock", "Julko")
+        );
     }
 
     #[test]
@@ -496,6 +527,9 @@ mod tests {
             Detail::Tamper(Tamper::ClockJump { minutes: -30 }),
             Detail::Tamper(Tamper::PamMissing),
             Detail::Tamper(Tamper::NftMissing),
+            Detail::Tamper(Tamper::FakeLock {
+                child: "Julko".into(),
+            }),
         ];
         for d in &all {
             let en = d.text("en");

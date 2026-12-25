@@ -85,6 +85,9 @@ async fn main() -> anyhow::Result<ExitCode> {
     if std::env::args().nth(1).as_deref() == Some(screen_locker::HELPER_FLAG) {
         return Ok(screen_locker::helper_main().await);
     }
+    if std::env::args().nth(1).as_deref() == Some(screen_locker::CHECK_FLAG) {
+        return Ok(screen_locker::check_main().await);
+    }
     let args = Args::parse();
     if args.remove_browser_policies {
         let removed = browser_policies::remove(std::path::Path::new("/"))
@@ -276,6 +279,10 @@ async fn run(state: Arc<AgentState>) -> anyhow::Result<()> {
     tasks.spawn(named(
         "tamper",
         tamper::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named(
+        "lock-check",
+        screen_locker::run(state.clone(), shutdown.clone()),
     ));
     tasks.spawn(named(
         "browser-policies",
