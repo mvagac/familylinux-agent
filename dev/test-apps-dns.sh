@@ -19,6 +19,11 @@ if [ -n "$(find crates/agent crates/common Cargo.toml Cargo.lock -newer target/d
     || [ -n "$(find crates/cli crates/common Cargo.toml Cargo.lock -newer target/debug/familylinux -print -quit)" ]; then
     echo "the sources are newer than the binaries: run cargo build first (as yourself, in agent/)"; exit 1
 fi
+# the test child's DNS proxy listens on 5301 (the first child): another agent there would answer instead
+if command -v ss >/dev/null && ss -Hlntu 'sport = :5301' | grep -q .; then
+    echo "port 5301 (the DNS proxy of the first child) is in use, probably by another FamilyLinux agent:"
+    ss -Hlntup 'sport = :5301'; echo "stop it first"; exit 1
+fi
 TEST_USER=fltest
 D=/run/familylinux-test
 F="target/debug/familylinux --socket $D/agent.sock"
@@ -153,6 +158,7 @@ apply $F internet test on
 check "internet on: TCP $EXAMPLE_IP:443" "$(connect "$EXAMPLE_IP" 443)" connected
 apply $F dns test unblock tiktok.com wikipedia.org
 
+check "the DNS proxy started after every change" "$(grep -c 'cannot start the DNS proxy' "$D/agent.log")" 0
 echo
 echo "Part 1: $PASSED passed, $FAILED failed."
 echo
