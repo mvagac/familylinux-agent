@@ -115,6 +115,10 @@ async fn main() -> anyhow::Result<ExitCode> {
     }
 
     let state = Arc::new(AgentState::new(config, policy));
+    // before any task starts: events of the first moments (an unclean stop) go to the outbox only with credentials
+    if let Some(stored) = uplink::load_credentials(&state.config.state_dir) {
+        state.uplink.credentials.send_replace(Some(stored));
+    }
     match (args.probe_input, args.probe_processes) {
         (Some(seconds), _) => probe_input(state, seconds).await?,
         (_, Some(seconds)) => probe_processes(state, seconds).await?,

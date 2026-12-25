@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use familylinux_common::events::Detail;
 use familylinux_common::messages::Message;
 use familylinux_common::policy::Policy;
 use nix::sys::fanotify::{
@@ -324,12 +325,11 @@ async fn tell(state: &AgentState, refused: Refused, noticed: &mut HashMap<(u32, 
     } else {
         "app-time-up"
     };
-    state.store.log_event(
-        &refused.child_id,
-        kind,
-        &format!("{} (did not start)", refused.app_name),
-    );
     let locale = state.policy().map(|p| p.locale.clone()).unwrap_or_default();
+    let detail = Detail::AppNotStarted(refused.app_name.clone());
+    state
+        .store
+        .log_event(&refused.child_id, kind, &detail.entry(&locale));
     let message = if refused.blocked {
         Message::AppBlocked(&refused.app_name)
     } else {

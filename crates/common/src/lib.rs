@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod clock;
 pub mod config;
 pub mod duration;
+pub mod events;
 pub mod ipc;
 pub mod login;
 pub mod messages;

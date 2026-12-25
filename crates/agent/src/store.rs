@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
 use familylinux_common::clock;
+use familylinux_common::events::EventText;
 use familylinux_common::report::{
     AppLimitUsage, AppUsage, DailyReport, DomainUsage, EventEntry, Period,
 };
@@ -41,7 +42,7 @@ CREATE TABLE IF NOT EXISTS grant_log (
     source TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS event_log (
     id INTEGER PRIMARY KEY, child_id TEXT NOT NULL, day TEXT NOT NULL, time TEXT NOT NULL,
-    kind TEXT NOT NULL, detail TEXT NOT NULL);
+    kind TEXT NOT NULL, detail TEXT NOT NULL, code TEXT, args TEXT);
 CREATE TABLE IF NOT EXISTS dns_day (
     child_id TEXT NOT NULL, day TEXT NOT NULL, domain TEXT NOT NULL,
     queries INTEGER NOT NULL, blocked INTEGER NOT NULL,
@@ -50,7 +51,7 @@ CREATE TABLE IF NOT EXISTS rule_day (
     child_id TEXT NOT NULL, day TEXT NOT NULL, rule TEXT NOT NULL, ms INTEGER NOT NULL,
     PRIMARY KEY (child_id, day, rule));
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 ";
 
 pub struct Store {
@@ -112,6 +113,15 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(2))?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
+        // version 1 had no event codes
+        let has_code = conn
+            .prepare("SELECT 1 FROM pragma_table_info('event_log') WHERE name = 'code'")?
+            .exists([])?;
+        if !has_code {
+            conn.execute_batch(
+                "ALTER TABLE event_log ADD COLUMN code TEXT; ALTER TABLE event_log ADD COLUMN args TEXT;",
+            )?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -196,16 +206,21 @@ impl Store {
     }
 
     /// Records an event for the report, at the current local time.
-    pub fn log_event(&self, child: &str, kind: &str, detail: &str) {
+    pub fn log_event(&self, child: &str, kind: &str, text: &EventText) {
         let now = clock::now();
+        let args =
+            (!text.args.is_empty()).then(|| serde_json::to_string(&text.args).unwrap_or_default());
         let result = self.conn().execute(
-            "INSERT INTO event_log (child_id, day, time, kind, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO event_log (child_id, day, time, kind, detail, code, args) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 child,
                 now.format("%Y-%m-%d").to_string(),
                 now.format("%H:%M:%S").to_string(),
                 kind,
-                detail
+                text.detail,
+                text.code,
+                args
             ],
         );
         if let Err(e) = result {
@@ -303,13 +318,18 @@ impl Store {
         };
         let events = {
             let mut stmt = conn.prepare(
-                "SELECT time, kind, detail FROM event_log WHERE child_id = ?1 AND day = ?2 ORDER BY id",
+                "SELECT time, kind, detail, code, args FROM event_log WHERE child_id = ?1 AND day = ?2 ORDER BY id",
             )?;
             stmt.query_map(params![child, day], |row| {
+                let args: Option<String> = row.get(4)?;
                 Ok(EventEntry {
                     time: row.get(0)?,
                     kind: row.get(1)?,
                     detail: row.get(2)?,
+                    code: row.get(3)?,
+                    args: args
+                        .and_then(|a| serde_json::from_str(&a).ok())
+                        .unwrap_or_default(),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
@@ -458,6 +478,33 @@ fn write_dns(state: &AgentState, counts: &mut HashMap<(String, String, String), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_keep_their_code_also_in_an_old_database() {
+        // version 1: event_log without code and args
+        let conn = Connection::open_in_memory().expect("memory");
+        conn.execute_batch(
+            "CREATE TABLE event_log (id INTEGER PRIMARY KEY, child_id TEXT NOT NULL, day TEXT NOT NULL, \
+             time TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL); PRAGMA user_version = 1;",
+        )
+        .expect("old schema");
+        let store = Store::prepare(conn).expect("migrated");
+        let detail = familylinux_common::events::Detail::MinutesLeft(5);
+        store.log_event("c1", "warning", &detail.entry("sk"));
+        store.log_event("c1", "message", &EventText::plain("Dinner!"));
+        let today = clock::now().format("%Y-%m-%d").to_string();
+        let events = store.report("c1", &today).expect("report").events;
+        assert_eq!(events[0].detail, "zostáva 5 min");
+        assert_eq!(events[0].code.as_deref(), Some("minutes-left"));
+        assert_eq!(events[0].args["minutes"], "5");
+        assert_eq!(
+            (events[1].detail.as_str(), events[1].code.as_ref()),
+            ("Dinner!", None)
+        );
+        // opening again changes nothing
+        let conn = store.conn.into_inner().expect("conn");
+        Store::prepare(conn).expect("second open");
+    }
 
     #[test]
     fn usage_grants_and_report() {

@@ -67,5 +67,13 @@ pub struct EventEntry {
     /// `HH:MM:SS`, local time.
     pub time: String,
     pub kind: String,
+    /// In the policy's language (older entries: English).
     pub detail: String,
+    /// What the detail says, for a text in the reader's language (`events::Detail::code`); none for free text
+    /// and for older entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The values for the code's text.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub args: std::collections::BTreeMap<String, String>,
 }

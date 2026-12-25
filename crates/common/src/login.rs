@@ -3,7 +3,7 @@
 
 use chrono::Weekday;
 
-use crate::messages::Message;
+use crate::events::Refusal;
 use crate::policy::{ChildPolicy, ClockTime, Policy};
 
 /// PAM services that are not a person logging in. They go through `common-account` too (cron jobs, the
@@ -43,27 +43,32 @@ pub fn decide(
     time: ClockTime,
     quota_left: Option<u64>,
 ) -> Verdict {
-    if NOT_A_LOGIN.contains(&service) {
-        return Verdict::Allow;
-    }
-    let Some(child) = policy.child_of_uid(uid) else {
-        return Verdict::Allow;
-    };
-    if let Some(message) = outside_windows(child, day, time, &policy.locale) {
-        return Verdict::Deny(message);
-    }
-    match quota_left {
-        Some(0) => Verdict::Deny(Message::NoTimeLeft.text(&policy.locale)),
-        _ => Verdict::Allow,
+    match refusal(policy, uid, service, day, time, quota_left) {
+        Some(why) => Verdict::Deny(why.message(&policy.locale)),
+        None => Verdict::Allow,
     }
 }
 
-fn outside_windows(
-    child: &ChildPolicy,
+/// Why `uid` may not log in now ([`decide`]); `None`: allowed.
+pub fn refusal(
+    policy: &Policy,
+    uid: u32,
+    service: &str,
     day: Weekday,
     time: ClockTime,
-    locale: &str,
-) -> Option<String> {
+    quota_left: Option<u64>,
+) -> Option<Refusal> {
+    if NOT_A_LOGIN.contains(&service) {
+        return None;
+    }
+    let child = policy.child_of_uid(uid)?;
+    if let Some(why) = outside_windows(child, day, time) {
+        return Some(why);
+    }
+    (quota_left == Some(0)).then_some(Refusal::NoTimeLeft)
+}
+
+fn outside_windows(child: &ChildPolicy, day: Weekday, time: ClockTime) -> Option<Refusal> {
     if child.windows.is_empty() || child.windows.iter().any(|w| w.contains(day, time)) {
         return None;
     }
@@ -74,13 +79,13 @@ fn outside_windows(
         .collect();
     today.sort_by_key(|w| w.from);
     Some(if today.is_empty() {
-        Message::NoTimeToday.text(locale)
+        Refusal::NoTimeToday
     } else {
         let list: Vec<String> = today
             .iter()
             .map(|w| format!("{}–{}", w.from, w.to))
             .collect();
-        Message::OutsideWindows(&list.join(", ")).text(locale)
+        Refusal::OutsideWindows(list.join(", "))
     })
 }
 

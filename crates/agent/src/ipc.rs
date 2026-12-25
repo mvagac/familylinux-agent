@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use familylinux_common::clock;
+use familylinux_common::events::Detail;
 use familylinux_common::ipc::{self, IpcRequest, IpcResponse, LearnAction, MAX_REQUEST};
-use familylinux_common::login::{self, Verdict};
+use familylinux_common::login;
 use familylinux_common::policy::FilterMode;
 use familylinux_common::{accounts, duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -250,7 +251,7 @@ fn learn(state: &AgentState, child_id: &str, action: LearnAction) -> IpcResponse
             }
             let length = Duration::from_secs(seconds.max(60)).min(learn::MAX_LENGTH);
             all.insert(child_id.to_owned(), Learning::new(now, length));
-            state.store.log_event(child_id, "learning", "started");
+            log_detail(state, child_id, "learning", Detail::LearningStarted);
             info!(child = %child_id, seconds = length.as_secs(), "learning started");
             format!(
                 "Learning for {child_id} until {}: open the sites now (as {child_id}); the whitelist lets \
@@ -275,7 +276,7 @@ fn learn(state: &AgentState, child_id: &str, action: LearnAction) -> IpcResponse
         },
         LearnAction::Cancel => match all.remove(child_id) {
             Some(l) => {
-                state.store.log_event(child_id, "learning", "cancelled");
+                log_detail(state, child_id, "learning", Detail::LearningCancelled);
                 format!(
                     "{child_id}: learning cancelled, {} names dropped",
                     l.names.len()
@@ -308,8 +309,8 @@ fn learn(state: &AgentState, child_id: &str, action: LearnAction) -> IpcResponse
             if let Err(e) = state.set_policy(changed, Some(policy.version)) {
                 return error(format!("cannot add the names: {e}"));
             }
-            let detail = format!("{} names added", learned.names.len());
-            state.store.log_event(child_id, "learning", &detail);
+            let added = Detail::LearningAdded(learned.names.len());
+            log_detail(state, child_id, "learning", added);
             info!(child = %child_id, names = learned.names.len(), "learning stopped, names added");
             format!(
                 "Added to the whitelist of {child_id}:\n{}\nRemove any you do not want with \
@@ -376,9 +377,12 @@ fn grant(state: &AgentState, child_id: &str, seconds: i64) -> IpcResponse {
         .grants_changed
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let text = duration::format_signed(seconds);
-    state
-        .store
-        .log_event(child_id, "grant", &format!("{text} by a parent"));
+    log_detail(
+        state,
+        child_id,
+        "grant",
+        Detail::GrantedByParent(text.clone()),
+    );
     info!(child = %child_id, seconds, "time granted from the command line");
     IpcResponse::Ok {
         message: format!("{child_id}: {text} today"),
@@ -418,10 +422,11 @@ fn redeem(state: &AgentState, caller_uid: Option<u32>, root: bool, code: &str) -
         .grants_changed
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let text = duration::format_signed(seconds);
-    state.store.log_event(
+    log_detail(
+        state,
         &redeemed.child_id,
         "grant",
-        &format!("{text} with an offline code"),
+        Detail::GrantedWithCode(text.clone()),
     );
     info!(child = %redeemed.child_id, seconds, "offline code redeemed");
     state.uplink.send_event(
@@ -513,22 +518,26 @@ fn login_check(state: &AgentState, user: &str, service: &str) -> IpcResponse {
         .child_of_uid(account.uid)
         .and_then(|c| state.balances.borrow().get(&c.child_id).cloned())
         .and_then(|b| b.quota_left);
-    let verdict = login::decide(&policy, account.uid, service, day, time, quota_left);
-    match verdict {
-        Verdict::Allow => {
+    match login::refusal(&policy, account.uid, service, day, time, quota_left) {
+        None => {
             debug!(user, service, "login allowed");
             IpcResponse::Login {
                 allowed: true,
                 message: None,
             }
         }
-        Verdict::Deny(message) => {
+        Some(refusal) => {
+            let message = refusal.message(&policy.locale);
             info!(user, service, reason = %message, "login refused");
             if let Some(child) = policy.child_of_uid(account.uid) {
+                let detail = Detail::LoginRefused {
+                    service: service.to_owned(),
+                    refusal,
+                };
                 state.store.log_event(
                     &child.child_id,
                     "login-refused",
-                    &format!("{service}: {message}"),
+                    &detail.entry(&policy.locale),
                 );
             }
             IpcResponse::Login {
@@ -543,4 +552,12 @@ fn error(message: impl Into<String>) -> IpcResponse {
     IpcResponse::Error {
         message: message.into(),
     }
+}
+
+/// Records an event with its detail in the policy's language.
+fn log_detail(state: &AgentState, child_id: &str, kind: &str, detail: Detail) {
+    let locale = state.policy().map(|p| p.locale.clone()).unwrap_or_default();
+    state
+        .store
+        .log_event(child_id, kind, &detail.entry(&locale));
 }

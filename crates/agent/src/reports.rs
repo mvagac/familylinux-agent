@@ -73,6 +73,8 @@ mod tests {
                     time: format!("{i}"),
                     kind: "warning".into(),
                     detail: String::new(),
+                    code: None,
+                    args: Default::default(),
                 })
                 .collect(),
         };

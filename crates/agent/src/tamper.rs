@@ -44,10 +44,13 @@ pub fn report(state: &AgentState, kind: &'static str, detail: &str) {
     }
     warn!(kind, detail, "tampering");
     if let Some(policy) = state.policy() {
+        let text = familylinux_common::events::Detail::Tamper {
+            kind: kind.to_owned(),
+            detail: detail.to_owned(),
+        }
+        .entry(&policy.locale);
         for child in &policy.children {
-            state
-                .store
-                .log_event(&child.child_id, "tamper", &format!("{kind}: {detail}"));
+            state.store.log_event(&child.child_id, "tamper", &text);
         }
     }
     state

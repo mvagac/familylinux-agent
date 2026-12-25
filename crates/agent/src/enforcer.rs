@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use familylinux_common::duration;
+use familylinux_common::events::{Detail, EventText};
 use familylinux_common::ipc::ChildAction;
 use familylinux_common::messages::Message;
 use familylinux_common::policy::{ChildPolicy, LimitAction};
@@ -75,7 +76,7 @@ pub enum Action {
     /// For the report and the log.
     Event {
         kind: &'static str,
-        detail: String,
+        text: EventText,
     },
 }
 
@@ -133,7 +134,7 @@ pub fn plan(
     let Some(left) = remaining.filter(|left| *left == 0) else {
         // time left, or no limit
         if let Phase::Grace { .. } = st.phase {
-            actions.push(event("limit-cancelled", "more time was given"));
+            actions.push(event("limit-cancelled", Detail::MoreTime, locale));
         }
         st.phase = Phase::Normal;
         st.ended.clear();
@@ -144,9 +145,11 @@ pub fn plan(
         return actions;
     };
     debug_assert_eq!(left, 0);
-    let reason = match balance.out_of_time() {
-        Some("window") => "outside the allowed hours",
-        _ => "the daily time is used up",
+    let window = balance.out_of_time() == Some("window");
+    let reason = if window {
+        Detail::OutsideHours
+    } else {
+        Detail::TimeUsed
     };
     if mine.is_empty() {
         if let Phase::Grace { .. } = st.phase {
@@ -175,10 +178,13 @@ pub fn plan(
                     });
                 }
             }
-            actions.push(event(
-                "limit",
-                &format!("{reason}; logout in {}", duration::format(grace)),
-            ));
+            let grace_text = duration::format(grace);
+            let detail = if window {
+                Detail::OutsideHoursLogoutIn(grace_text)
+            } else {
+                Detail::TimeUsedLogoutIn(grace_text)
+            };
+            actions.push(event("limit", detail, locale));
             st.phase = Phase::Grace {
                 until: now + Duration::from_secs(grace),
             };
@@ -186,7 +192,7 @@ pub fn plan(
         (Phase::Grace { until }, _) if now >= until => {
             terminate(&uids, &mut actions);
             st.ended.extend(mine.iter().map(|s| s.id.clone()));
-            actions.push(event("logout", reason));
+            actions.push(event("logout", reason, locale));
             st.phase = Phase::LoggedOut { reported: false };
         }
         (Phase::Grace { .. }, _) => {}
@@ -202,7 +208,7 @@ pub fn plan(
                 });
             }
             lock_unlocked(&mine, &mut actions);
-            actions.push(event("lock", reason));
+            actions.push(event("lock", reason, locale));
             st.phase = Phase::Locked {
                 requested: Some(now),
             };
@@ -212,10 +218,7 @@ pub fn plan(
             st.phase = match (unlocked, requested) {
                 (false, _) => Phase::Locked { requested: None },
                 (true, Some(at)) if now.duration_since(at) >= LOCK_TIMEOUT => {
-                    actions.push(event(
-                        "lock-failed",
-                        "the screen did not lock; logging out instead",
-                    ));
+                    actions.push(event("lock-failed", Detail::LockFailed, locale));
                     terminate(&uids, &mut actions);
                     st.ended.extend(mine.iter().map(|s| s.id.clone()));
                     Phase::LoggedOut { reported: false }
@@ -240,7 +243,7 @@ pub fn plan(
                 .collect();
             if !new.is_empty() {
                 if !reported {
-                    actions.push(event("logout", "logged in again while out of time"));
+                    actions.push(event("logout", Detail::LoggedInAgain, locale));
                 }
                 terminate(&session_uids(&new), &mut actions);
                 st.ended.extend(new.iter().map(|s| s.id.clone()));
@@ -291,7 +294,11 @@ pub fn plan_apps(
                 uid: *uid,
                 notice: notice(&message.text(locale), "", Urgency::Normal),
             });
-            actions.push(event(kind, &format!("{} ({})", app.name, rule.matcher)));
+            let detail = Detail::AppClosed {
+                app: app.name.clone(),
+                rule: rule.matcher.to_string(),
+            };
+            actions.push(event(kind, detail, locale));
         }
     }
     for rule in &balance.rules {
@@ -340,10 +347,11 @@ fn warn_app(
             urgency,
         ),
     });
-    actions.push(event(
-        "app-warning",
-        &format!("{}: {minutes} min left", rule.matcher),
-    ));
+    let detail = Detail::AppMinutesLeft {
+        rule: rule.matcher.to_string(),
+        minutes,
+    };
+    actions.push(event("app-warning", detail, locale));
 }
 
 /// Shows the warning for the threshold just crossed (once), and forgets thresholds that are above the time left
@@ -386,7 +394,7 @@ fn warn(
             ),
         });
     }
-    actions.push(event("warning", &format!("{minutes} min left")));
+    actions.push(event("warning", Detail::MinutesLeft(minutes), locale));
 }
 
 fn notice(summary: &str, body: &str, urgency: Urgency) -> Notice {
@@ -399,10 +407,10 @@ fn notice(summary: &str, body: &str, urgency: Urgency) -> Notice {
     }
 }
 
-fn event(kind: &'static str, detail: &str) -> Action {
+fn event(kind: &'static str, detail: Detail, locale: &str) -> Action {
     Action::Event {
         kind,
-        detail: detail.into(),
+        text: detail.entry(locale),
     }
 }
 
@@ -555,9 +563,9 @@ impl Executor {
                     info!(child_id, uid, app, processes = killed, "app closed");
                 }
             }
-            Action::Event { kind, detail } => {
-                info!(child_id, kind, detail, "enforcement");
-                self.state.store.log_event(child_id, kind, &detail);
+            Action::Event { kind, text } => {
+                info!(child_id, kind, detail = text.detail, "enforcement");
+                self.state.store.log_event(child_id, kind, &text);
             }
         }
     }
@@ -613,7 +621,7 @@ impl Executor {
                 if actions.is_empty() {
                     return Ok(format!("{child_id}: the screen is already locked"));
                 }
-                actions.push(event("lock", "by a parent"));
+                actions.push(event("lock", Detail::ByParent, &policy.locale));
                 for action in actions {
                     self.execute(child_id, action).await;
                 }
@@ -622,7 +630,7 @@ impl Executor {
             CommandKind::Act(ChildAction::Logout) => {
                 let mut actions = Vec::new();
                 terminate(&session_uids(&mine), &mut actions);
-                actions.push(event("logout", "by a parent"));
+                actions.push(event("logout", Detail::ByParent, &policy.locale));
                 for action in actions {
                     self.execute(child_id, action).await;
                 }
@@ -646,7 +654,11 @@ impl Executor {
                     self.execute(child_id, Action::Notify { uid: *uid, notice })
                         .await;
                 }
-                self.execute(child_id, event("message", &text)).await;
+                let event = Action::Event {
+                    kind: "message",
+                    text: EventText::plain(text),
+                };
+                self.execute(child_id, event).await;
                 Ok(format!("{child_id}: message shown"))
             }
         }
@@ -687,7 +699,18 @@ impl Executor {
             )
         };
         self.state.store.set(&lock_test_key(child_id), value);
-        self.execute(child_id, event("lock-test", value)).await;
+        let detail = if locked {
+            Detail::LockTestOk
+        } else {
+            Detail::LockTestFailed
+        };
+        let locale = self
+            .state
+            .policy()
+            .map(|p| p.locale.clone())
+            .unwrap_or_default();
+        self.execute(child_id, event("lock-test", detail, &locale))
+            .await;
         Ok(message)
     }
 }
