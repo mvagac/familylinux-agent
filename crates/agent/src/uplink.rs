@@ -717,7 +717,11 @@ impl SentReports {
         let Some(today) = crate::store::parse_day(&familylinux_common::clock::today()) else {
             return Vec::new();
         };
-        let days = if self.backfilled { 2 } else { REPORT_BACKFILL_DAYS };
+        let days = if self.backfilled {
+            2
+        } else {
+            REPORT_BACKFILL_DAYS
+        };
         self.backfilled = true;
         let mut out = Vec::new();
         for child in &policy.children {
@@ -731,7 +735,10 @@ impl SentReports {
                     }
                 };
                 // nothing happened that day (on this computer)
-                if report.screen_seconds == 0 && report.events.is_empty() && report.domains.is_empty() {
+                if report.screen_seconds == 0
+                    && report.events.is_empty()
+                    && report.domains.is_empty()
+                {
                     continue;
                 }
                 let Ok(payload) = serde_json::to_value(&report) else {

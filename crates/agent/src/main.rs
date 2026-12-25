@@ -16,11 +16,12 @@ mod notifier;
 mod offline_code;
 mod proc_events;
 mod processes;
-mod reports;
 mod procfs;
+mod reports;
 mod sessions;
 mod state;
 mod store;
+mod tamper;
 mod uplink;
 
 use std::io::IsTerminal;
@@ -241,6 +242,10 @@ async fn run(state: Arc<AgentState>) -> anyhow::Result<()> {
     tasks.spawn(named(
         "groups",
         groups::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named(
+        "tamper",
+        tamper::run(state.clone(), shutdown.clone()),
     ));
     tasks.spawn(named(
         "uplink",

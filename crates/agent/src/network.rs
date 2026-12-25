@@ -221,6 +221,23 @@ pub fn removal() -> Value {
     json!({"nftables": [{"add": table()}, {"delete": table()}]})
 }
 
+/// Whether the `inet familylinux` table is there (an error running nft counts as there: nothing to report).
+async fn table_exists() -> bool {
+    let Some(nft) = NFT.iter().find(|p| std::path::Path::new(p).exists()) else {
+        return true;
+    };
+    let run = tokio::process::Command::new(nft)
+        .args(["list", "table", "inet", TABLE])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    match tokio::time::timeout(Duration::from_secs(10), run).await {
+        Ok(Ok(status)) => status.success(),
+        _ => true,
+    }
+}
+
 async fn apply(batch: &Value) -> anyhow::Result<()> {
     let nft = NFT
         .iter()
@@ -260,6 +277,15 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
     let mut applied: Option<Vec<ChildRules>> = None;
     loop {
         let children = state.policy().map(|p| child_rules(&p)).unwrap_or_default();
+        // our table removed from outside (e.g. `nft flush ruleset`): report it, then build it again
+        if applied.as_ref().is_some_and(|a| !a.is_empty()) && !table_exists().await {
+            crate::tamper::report(
+                &state,
+                "nft_missing",
+                "the firewall rules were removed; restored",
+            );
+            applied = None;
+        }
         if applied.as_ref() != Some(&children) {
             match apply(&ruleset(&children)).await {
                 Ok(()) => {

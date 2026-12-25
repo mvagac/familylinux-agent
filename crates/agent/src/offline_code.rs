@@ -275,14 +275,7 @@ mod tests {
         let mut policy = policy();
         policy.offline_override_secret = None;
         let error = Redeemer::default()
-            .redeem(
-                Some(&policy),
-                1001,
-                false,
-                "30-406413",
-                NOW,
-                Instant::now(),
-            )
+            .redeem(Some(&policy), 1001, false, "30-406413", NOW, Instant::now())
             .expect_err("test");
         assert!(error.contains("connected"));
     }

@@ -544,4 +544,3 @@ fn error(message: impl Into<String>) -> IpcResponse {
         message: message.into(),
     }
 }
-
