@@ -164,6 +164,27 @@ fn choose(kde: bool, graphical: bool, zenity: bool, kdialog: bool, terminal: boo
     terminal.then_some(Tool::Terminal)
 }
 
+/// The dialog program, with a UTF-8 locale when none is set (started without one, e.g. by the notification's
+/// button, zenity cannot read the non-ASCII title and text and exits at once).
+fn dialog(program: &str) -> Command {
+    let mut command = Command::new(program);
+    if !has_utf8_locale(|name| std::env::var(name).ok()) {
+        command.env("LC_ALL", "C.UTF-8");
+    }
+    command
+}
+
+/// Whether the locale in effect (`LC_ALL`, then `LC_CTYPE`, then `LANG`) is a UTF-8 one.
+fn has_utf8_locale(var: impl Fn(&str) -> Option<String>) -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|name| var(name).filter(|v| !v.is_empty()))
+        .is_some_and(|v| {
+            let v = v.to_ascii_lowercase();
+            v.contains("utf-8") || v.contains("utf8")
+        })
+}
+
 fn installed(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
@@ -181,11 +202,11 @@ fn ask_code(tool: Tool, title: &str, prompt: &str) -> anyhow::Result<Option<Stri
             }
             return Ok(Some(line.trim().to_owned()));
         }
-        Tool::Zenity => Command::new("zenity")
+        Tool::Zenity => dialog("zenity")
             .args(["--entry", "--width=420", "--title", title, "--text"])
             .arg(escape_markup(prompt))
             .output(),
-        Tool::Kdialog => Command::new("kdialog")
+        Tool::Kdialog => dialog("kdialog")
             .args(["--title", title, "--inputbox", prompt])
             .output(),
     }
@@ -213,7 +234,7 @@ fn show(tool: Tool, error: bool, text: &str) -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        Tool::Zenity => Command::new("zenity")
+        Tool::Zenity => dialog("zenity")
             .args([
                 if error { "--error" } else { "--info" },
                 "--width=360",
@@ -223,7 +244,7 @@ fn show(tool: Tool, error: bool, text: &str) -> anyhow::Result<()> {
             ])
             .arg(escape_markup(text))
             .status(),
-        Tool::Kdialog => Command::new("kdialog")
+        Tool::Kdialog => dialog("kdialog")
             .args([
                 "--title",
                 TITLE,
@@ -291,5 +312,28 @@ mod tests {
         assert!(intro(&status(Some(0)), 1001).is_some());
         assert_eq!(intro(&status(Some(60)), 1000), None);
         assert_eq!(escape_markup("a<b & c>"), "a&lt;b &amp; c&gt;");
+    }
+
+    #[test]
+    fn a_utf8_locale_is_needed_for_the_dialog() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        assert!(!has_utf8_locale(env(&[])));
+        assert!(has_utf8_locale(env(&[("LANG", "sk_SK.UTF-8")])));
+        assert!(has_utf8_locale(env(&[("LANG", "C"), ("LC_ALL", "C.utf8")])));
+        assert!(!has_utf8_locale(env(&[
+            ("LANG", "sk_SK.UTF-8"),
+            ("LC_ALL", "C")
+        ])));
+        assert!(has_utf8_locale(env(&[
+            ("LANG", ""),
+            ("LC_CTYPE", "en_US.UTF-8")
+        ])));
     }
 }

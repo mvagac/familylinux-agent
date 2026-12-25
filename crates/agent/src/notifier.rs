@@ -45,6 +45,12 @@ const SESSION_VARS: &[&str] = &[
     "XDG_SESSION_TYPE",
     "XDG_SESSION_DESKTOP",
     "DESKTOP_SESSION",
+    // the language: without it zenity cannot read non-ASCII text ("Zadať kód") and refuses to start
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
 ];
 
 /// The agent's socket, for the code window the button opens (set once at start).
