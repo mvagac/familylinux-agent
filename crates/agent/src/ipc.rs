@@ -420,6 +420,10 @@ fn redeem(state: &AgentState, caller_uid: Option<u32>, root: bool, code: &str) -
         return error("cannot tell who asks");
     };
     let policy = state.policy();
+    // the one typing is usually the child: answers in the policy's language
+    let locale = policy
+        .as_ref()
+        .map_or_else(|| "en".to_owned(), |p| p.locale.clone());
     let unix_now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -429,9 +433,9 @@ fn redeem(state: &AgentState, caller_uid: Option<u32>, root: bool, code: &str) -
             .redeem(policy.as_ref(), uid, root, code, unix_now, Instant::now())
         {
             Ok(redeemed) => redeemed,
-            Err(message) => {
-                info!(uid, "offline code refused");
-                return error(message);
+            Err(refused) => {
+                info!(uid, ?refused, "offline code refused");
+                return error(refused.text(&locale));
             }
         };
     let seconds = i64::from(redeemed.minutes) * 60;
@@ -461,8 +465,14 @@ fn redeem(state: &AgentState, caller_uid: Option<u32>, root: bool, code: &str) -
         .as_ref()
         .and_then(|p| p.child(&redeemed.child_id).map(|c| c.label().to_owned()))
         .unwrap_or(redeemed.child_id);
+    let accepted = familylinux_common::messages::Message::CodeAccepted(&text).text(&locale);
     IpcResponse::Ok {
-        message: format!("{name}: {text} today"),
+        message: if root {
+            // a parent may redeem for any child: say for whom
+            format!("{name}: {accepted}")
+        } else {
+            accepted
+        },
     }
 }
 

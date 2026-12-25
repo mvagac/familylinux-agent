@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=FamilyLinux
+GenericName=Computer time
+GenericName[sk]=Čas na počítači
+GenericName[de]=Bildschirmzeit
+GenericName[es]=Tiempo de pantalla
+GenericName[fr]=Temps d'écran
+Comment=Time left today, and a code from a parent for more
+Comment[sk]=Dnešný zostávajúci čas a kód od rodiča na ďalší čas
+Comment[de]=Die heute verbleibende Zeit und ein Code deiner Eltern für mehr
+Comment[es]=El tiempo que te queda hoy y un código de tus padres para más
+Comment[fr]=Le temps restant aujourd'hui, et un code de tes parents pour en avoir plus
+Keywords=time;code;parent;screen time;
+Keywords[sk]=čas;kód;rodič;
+Keywords[de]=Zeit;Code;Eltern;Bildschirmzeit;
+Keywords[es]=tiempo;código;padres;
+Keywords[fr]=temps;code;parents;
+Exec=familylinux code
+Icon=preferences-system-time
+Terminal=false
+Categories=Utility;
+StartupNotify=false

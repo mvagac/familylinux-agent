@@ -227,6 +227,9 @@ impl AgentState {
             .unwrap_or_default();
         let credentials = self.uplink.credentials.borrow().clone();
         let link = self.uplink.status.borrow().clone();
+        let locale = policy
+            .as_ref()
+            .map_or_else(|| "en".to_owned(), |p| p.locale.clone());
         StatusReport {
             agent_version: VERSION.into(),
             server_url: credentials
@@ -240,6 +243,7 @@ impl AgentState {
             uptime_seconds: self.started.elapsed().as_secs(),
             timezone: familylinux_common::clock::zone_name(),
             today: familylinux_common::clock::today(),
+            locale,
             children,
             sessions: sessions
                 .values()

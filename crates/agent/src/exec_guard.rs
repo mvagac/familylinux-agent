@@ -341,6 +341,7 @@ async fn tell(state: &AgentState, refused: Refused, noticed: &mut HashMap<(u32, 
         urgency: Urgency::Normal,
         timeout_ms: None,
         replaces: 0,
+        code_button: None,
     };
     if let Err(e) = crate::notifier::notify(refused.uid, &notice).await {
         debug!("cannot tell the child: {e:#}");

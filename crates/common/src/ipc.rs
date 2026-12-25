@@ -130,6 +130,9 @@ pub struct StatusReport {
     pub timezone: String,
     #[serde(default)]
     pub today: String,
+    /// The language of what the children read (the policy's, `en` without one).
+    #[serde(default)]
+    pub locale: String,
     pub children: Vec<ChildStatus>,
     /// Login sessions (root sees all, anyone else only their own).
     #[serde(default)]
@@ -262,6 +265,7 @@ mod tests {
             uptime_seconds: 5,
             timezone: "Europe/Bratislava".into(),
             today: "2026-12-24".into(),
+            locale: "en".into(),
             children: vec![ChildStatus {
                 child_id: "c1".into(),
                 name: None,

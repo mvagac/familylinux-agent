@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+mod code_window;
+
 use anyhow::{Context, bail};
 use chrono::{Local, NaiveDate, Weekday};
 use clap::{Parser, Subcommand};
@@ -166,6 +168,9 @@ enum Command {
     },
     /// Use a code from a parent to get more time without internet.
     Redeem { code: String },
+    /// A window with the time left today and a field for a code from a parent (zenity or kdialog). Also in the
+    /// menu ("FamilyLinux") and on the agent's notifications ("Enter a code").
+    Code,
     /// Connect this computer to the website (needs sudo). The code is shown on the website.
     Enroll {
         /// The pairing code, e.g. ABCD-EFGH
@@ -474,6 +479,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             edit(socket, |p| dns(child_mut(p, &child)?, &child, action))?
         }
         Command::Redeem { code } => ok(ask(socket, &IpcRequest::Redeem { code })?)?,
+        Command::Code => code_window::run(socket)?,
         Command::Enroll { code, server } => ok(ask(socket, &IpcRequest::Enroll { code, server })?)?,
         Command::Unenroll => ok(ask(socket, &IpcRequest::Unenroll)?)?,
         Command::PamCheck { .. } => unreachable!("handled in main"),

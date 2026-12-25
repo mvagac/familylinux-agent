@@ -41,6 +41,8 @@ maintainer = "FamilyLinux <dev@familylinux.org>"
 section = "admin"
 priority = "optional"
 depends = "$auto, systemd, nftables, libpam-runtime, passwd"
+# the window of `familylinux code` (kdialog on KDE, zenity elsewhere); without either it needs a terminal
+recommends = "zenity | kdialog"
 extended-description = """\
 Tracks screen time, apps and websites of child accounts and enforces the limits set by \
 parents, from the command line (familylinux) or later from familylinux.org. Runs as root under systemd."""
@@ -54,6 +56,8 @@ assets = [
     ["../../examples/policy.json", "usr/share/doc/familylinux-agent/examples/", "644"],
     # the PAM check, turned on by postinst (pam-auth-update) and off by prerm
     ["../../packaging/pam-config", "usr/share/pam-configs/familylinux", "644"],
+    # the menu entry: time left and the offline-code window (familylinux code)
+    ["../../packaging/familylinux.desktop", "usr/share/applications/familylinux.desktop", "644"],
 ]
 
 # the unit packaging/familylinux-agent.service: enabled and started on install, restarted after an upgrade

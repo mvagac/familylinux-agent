@@ -57,6 +57,28 @@ pub fn slot(unix_seconds: i64) -> i64 {
 }
 
 /// A redeemed code: for whom and how much.
+/// Why a code was refused; the text is for the one typing it, in the policy's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeError {
+    NoRules,
+    NeedsWebsite,
+    Wrong,
+    TooMany,
+}
+
+impl CodeError {
+    pub fn text(self, locale: &str) -> String {
+        use familylinux_common::messages::Message;
+        match self {
+            CodeError::NoRules => Message::CodeNoRules,
+            CodeError::NeedsWebsite => Message::CodeNeedsWebsite,
+            CodeError::Wrong => Message::CodeWrong,
+            CodeError::TooMany => Message::CodeTooMany,
+        }
+        .text(locale)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Redeemed {
     pub child_id: String,
@@ -80,25 +102,25 @@ impl Redeemer {
         text: &str,
         unix_now: i64,
         now: Instant,
-    ) -> Result<Redeemed, String> {
-        let policy = policy.ok_or("there are no rules on this computer")?;
+    ) -> Result<Redeemed, CodeError> {
+        let policy = policy.ok_or(CodeError::NoRules)?;
         let secret = policy
             .offline_override_secret
             .as_deref()
             .and_then(|s| data_encoding::BASE32_NOPAD.decode(s.trim().as_bytes()).ok())
-            .ok_or("offline codes work only on a computer connected to the FamilyLinux website")?;
+            .ok_or(CodeError::NeedsWebsite)?;
         {
             let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
             let recent = failures.entry(caller_uid).or_default();
             recent.retain(|t| now.duration_since(*t) < FAILURE_WINDOW);
             if recent.len() >= MAX_FAILURES {
-                return Err("too many wrong codes: wait 15 minutes".into());
+                return Err(CodeError::TooMany);
             }
         }
         let wrong = || {
             let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
             failures.entry(caller_uid).or_default().push(now);
-            "this code is not valid (wrong, used, or older than 10 minutes)".to_owned()
+            CodeError::Wrong
         };
         let Some((minutes, typed)) = parse(text) else {
             return Err(wrong());
@@ -254,7 +276,7 @@ mod tests {
         // even the right code waits now; another account does not
         assert_eq!(
             redeemer.redeem(Some(&policy), 1001, false, "60-151735", NOW, now),
-            Err("too many wrong codes: wait 15 minutes".into())
+            Err(CodeError::TooMany)
         );
         assert!(
             redeemer
@@ -277,6 +299,7 @@ mod tests {
         let error = Redeemer::default()
             .redeem(Some(&policy), 1001, false, "30-406413", NOW, Instant::now())
             .expect_err("test");
-        assert!(error.contains("connected"));
+        assert_eq!(error, CodeError::NeedsWebsite);
+        assert!(error.text("sk").contains("pripojenom"));
     }
 }

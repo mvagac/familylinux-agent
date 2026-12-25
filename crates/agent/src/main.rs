@@ -94,6 +94,7 @@ async fn main() -> anyhow::Result<ExitCode> {
     if !from_file {
         warn!(path = %args.config.display(), "no configuration file, using the defaults");
     }
+    notifier::set_socket(&config.socket);
     let policy = state::load_local_policy(&config)?;
 
     if args.check {
@@ -156,6 +157,8 @@ async fn test_notify(uid: u32) -> anyhow::Result<()> {
             urgency,
             timeout_ms: None,
             replaces: 0,
+            // the last one has the offline-code button
+            code_button: (i == 1).then(|| "Enter a code".to_owned()),
         };
         let started = std::time::Instant::now();
         let d = notifier.show(uid, notice).await?;
@@ -167,6 +170,11 @@ async fn test_notify(uid: u32) -> anyhow::Result<()> {
             urgency,
             d.capabilities.join(" ")
         );
+    }
+    if procfs::own_uid() == Some(uid) {
+        // the button is listened to in this process (as root the helper stays by itself)
+        println!("press \"Enter a code\" on the last notification within 60 s");
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
     Ok(())
 }

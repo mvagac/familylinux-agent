@@ -164,10 +164,14 @@ pub fn plan(
             for uid in graphical_uids(&mine) {
                 actions.push(Action::Notify {
                     uid,
-                    notice: notice(
-                        &Message::TimeIsOver.text(locale),
-                        &Message::LogoutIn(&duration::format(grace)).text(locale),
-                        Urgency::Critical,
+                    // a code typed in the grace period cancels the logout
+                    notice: with_code_button(
+                        notice(
+                            &Message::TimeIsOver.text(locale),
+                            &Message::LogoutIn(&duration::format(grace)).text(locale),
+                            Urgency::Critical,
+                        ),
+                        locale,
                     ),
                 });
             }
@@ -387,10 +391,13 @@ fn warn(
     for uid in graphical_uids(mine) {
         actions.push(Action::Notify {
             uid,
-            notice: notice(
-                &Message::MinutesLeft(minutes).text(locale),
-                &what.text(locale),
-                urgency,
+            notice: with_code_button(
+                notice(
+                    &Message::MinutesLeft(minutes).text(locale),
+                    &what.text(locale),
+                    urgency,
+                ),
+                locale,
             ),
         });
     }
@@ -404,6 +411,15 @@ fn notice(summary: &str, body: &str, urgency: Urgency) -> Notice {
         urgency,
         timeout_ms: None,
         replaces: 0,
+        code_button: None,
+    }
+}
+
+/// With the button that opens the offline-code window (left out when codes cannot work, see the executor).
+fn with_code_button(notice: Notice, locale: &str) -> Notice {
+    Notice {
+        code_button: Some(Message::EnterCode.text(locale)),
+        ..notice
     }
 }
 
@@ -517,7 +533,15 @@ impl Executor {
     async fn execute(&self, child_id: &str, action: Action) {
         let dry = self.state.config.dry_run;
         match action {
-            Action::Notify { uid, notice } => {
+            Action::Notify { uid, mut notice } => {
+                // codes need the family's secret (a computer connected to the website)
+                if self
+                    .state
+                    .policy()
+                    .is_none_or(|p| p.offline_override_secret.is_none())
+                {
+                    notice.code_button = None;
+                }
                 // up to 5 s each: not in the way of the next tick
                 let notifier = self.notifier.clone();
                 tokio::spawn(async move {

@@ -35,6 +35,26 @@ pub enum Message<'a> {
     AppMinutesLeft(&'a str, u64),
     /// The title of a message a parent sends (`familylinux message`).
     FromParent,
+    /// The button on notifications and the window's title: entering an offline code (`familylinux code`).
+    EnterCode,
+    /// The window: the time left today (`25 min`).
+    TimeLeftToday(&'a str),
+    /// The window: no limit today.
+    NoLimitToday,
+    /// The window: the account is not a child's (no limits).
+    NotAChild,
+    /// The window, above the field.
+    CodePrompt,
+    /// A code was accepted: this much more time today (`+30 min`).
+    CodeAccepted(&'a str),
+    /// A code was refused: wrong, already used or too old.
+    CodeWrong,
+    /// Five wrong codes in 15 minutes.
+    CodeTooMany,
+    /// A code typed on a computer that is not connected to the website (no secret).
+    CodeNeedsWebsite,
+    /// A code typed on a computer without rules.
+    CodeNoRules,
 }
 
 /// The language to use for a locale like `sk`, `sk_SK.UTF-8` or `de-AT`.
@@ -151,6 +171,77 @@ impl Message<'_> {
             (FromParent, "es") => "Mensaje de tus padres".into(),
             (FromParent, "fr") => "Message de tes parents".into(),
             (FromParent, _) => "Message from your parent".into(),
+            (EnterCode, "sk") => "Zadať kód".into(),
+            (EnterCode, "de") => "Code eingeben".into(),
+            (EnterCode, "es") => "Introducir un código".into(),
+            (EnterCode, "fr") => "Saisir un code".into(),
+            (EnterCode, _) => "Enter a code".into(),
+            (TimeLeftToday(d), "sk") => format!("Dnešný zostávajúci čas na počítači: {d}"),
+            (TimeLeftToday(d), "de") => format!("Bildschirmzeit heute noch: {d}"),
+            (TimeLeftToday(d), "es") => format!("Tiempo de pantalla que te queda hoy: {d}"),
+            (TimeLeftToday(d), "fr") => format!("Temps d'écran restant aujourd'hui : {d}"),
+            (TimeLeftToday(d), _) => format!("Computer time left today: {d}"),
+            (NoLimitToday, "sk") => "Dnes nemáš časový limit.".into(),
+            (NoLimitToday, "de") => "Heute hast du kein Zeitlimit.".into(),
+            (NoLimitToday, "es") => "Hoy no tienes límite de tiempo.".into(),
+            (NoLimitToday, "fr") => "Pas de limite de temps aujourd'hui.".into(),
+            (NoLimitToday, _) => "No time limit today.".into(),
+            (NotAChild, "sk") => "Tento účet nemá žiadne obmedzenia FamilyLinux.".into(),
+            (NotAChild, "de") => "Dieses Konto hat keine FamilyLinux-Beschränkungen.".into(),
+            (NotAChild, "es") => "Esta cuenta no tiene límites de FamilyLinux.".into(),
+            (NotAChild, "fr") => "Ce compte n'a pas de limites FamilyLinux.".into(),
+            (NotAChild, _) => "This account has no FamilyLinux limits.".into(),
+            (CodePrompt, "sk") => "Kód od rodiča (napríklad 30-123456):".into(),
+            (CodePrompt, "de") => "Code von deinen Eltern (zum Beispiel 30-123456):".into(),
+            (CodePrompt, "es") => "Código de tus padres (por ejemplo 30-123456):".into(),
+            (CodePrompt, "fr") => "Code de tes parents (par exemple 30-123456) :".into(),
+            (CodePrompt, _) => "Code from a parent (for example 30-123456):".into(),
+            (CodeAccepted(d), "sk") => format!("Kód platí: {d} na dnes."),
+            (CodeAccepted(d), "de") => format!("Der Code gilt: {d} für heute."),
+            (CodeAccepted(d), "es") => format!("Código válido: {d} para hoy."),
+            (CodeAccepted(d), "fr") => format!("Code accepté : {d} pour aujourd'hui."),
+            (CodeAccepted(d), _) => format!("Code accepted: {d} today."),
+            (CodeWrong, "sk") => {
+                "Tento kód neplatí (je nesprávny, už použitý alebo starší ako 10 minút).".into()
+            }
+            (CodeWrong, "de") => {
+                "Dieser Code gilt nicht (falsch, schon benutzt oder älter als 10 Minuten).".into()
+            }
+            (CodeWrong, "es") => {
+                "Este código no vale (es incorrecto, ya se usó o tiene más de 10 minutos).".into()
+            }
+            (CodeWrong, "fr") => {
+                "Ce code ne marche pas (faux, déjà utilisé ou vieux de plus de 10 minutes).".into()
+            }
+            (CodeWrong, _) => {
+                "This code does not work (wrong, already used, or older than 10 minutes).".into()
+            }
+            (CodeTooMany, "sk") => "Priveľa nesprávnych kódov: počkaj 15 minút.".into(),
+            (CodeTooMany, "de") => "Zu viele falsche Codes: warte 15 Minuten.".into(),
+            (CodeTooMany, "es") => "Demasiados códigos incorrectos: espera 15 minutos.".into(),
+            (CodeTooMany, "fr") => "Trop de codes faux : attends 15 minutes.".into(),
+            (CodeTooMany, _) => "Too many wrong codes: wait 15 minutes.".into(),
+            (CodeNeedsWebsite, "sk") => {
+                "Kódy fungujú len na počítači pripojenom k webu FamilyLinux.".into()
+            }
+            (CodeNeedsWebsite, "de") => {
+                "Codes funktionieren nur auf einem Computer, der mit der FamilyLinux-Website verbunden ist."
+                    .into()
+            }
+            (CodeNeedsWebsite, "es") => {
+                "Los códigos solo funcionan en un ordenador conectado al sitio web de FamilyLinux.".into()
+            }
+            (CodeNeedsWebsite, "fr") => {
+                "Les codes ne marchent que sur un ordinateur relié au site FamilyLinux.".into()
+            }
+            (CodeNeedsWebsite, _) => {
+                "Codes work only on a computer connected to the FamilyLinux website.".into()
+            }
+            (CodeNoRules, "sk") => "Na tomto počítači nie sú žiadne pravidlá.".into(),
+            (CodeNoRules, "de") => "Auf diesem Computer gibt es keine Regeln.".into(),
+            (CodeNoRules, "es") => "Este ordenador no tiene reglas.".into(),
+            (CodeNoRules, "fr") => "Il n'y a pas de règles sur cet ordinateur.".into(),
+            (CodeNoRules, _) => "There are no rules on this computer.".into(),
         }
     }
 }
@@ -176,6 +267,16 @@ mod tests {
             AppTimeUp("Minecraft"),
             AppMinutesLeft("Minecraft", 5),
             FromParent,
+            EnterCode,
+            TimeLeftToday("25 min"),
+            NoLimitToday,
+            NotAChild,
+            CodePrompt,
+            CodeAccepted("+30 min"),
+            CodeWrong,
+            CodeTooMany,
+            CodeNeedsWebsite,
+            CodeNoRules,
         ]
     }
 
@@ -198,6 +299,16 @@ mod tests {
             assert!(
                 Message::LogoutIn("1 min").text(lang).contains("1 min"),
                 "{lang}"
+            );
+            assert!(
+                Message::CodeAccepted("+30 min")
+                    .text(lang)
+                    .contains("+30 min")
+            );
+            assert!(
+                Message::TimeLeftToday("25 min")
+                    .text(lang)
+                    .contains("25 min")
             );
             assert!(
                 Message::OutsideWindows("14:00–20:00")

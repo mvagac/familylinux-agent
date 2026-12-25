@@ -11,14 +11,15 @@
 //! Desktops without a notification server get none (no fallback, by decision: parents choose a supported desktop, ADR-014).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use zbus::zvariant::Value;
 
 use crate::procfs;
@@ -32,6 +33,26 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPLY: u64 = 16 * 1024;
 const MAX_NOTICE: u64 = 64 * 1024;
 const APP_NAME: &str = "FamilyLinux";
+/// How long a notification's button is listened for (the helper stays that long at most).
+const ACTION_WAIT: Duration = Duration::from_secs(15 * 60);
+/// The variables of the graphical session the code window needs (taken from the notification server's process).
+const SESSION_VARS: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+];
+
+/// The agent's socket, for the code window the button opens (set once at start).
+static SOCKET: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_socket(socket: &Path) {
+    let _ = SOCKET.set(socket.to_path_buf());
+}
 
 pub async fn run(_state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Result<()> {
     shutdown.wait().await;
@@ -72,6 +93,10 @@ pub struct Notice {
     /// The id of an earlier notification to replace in place (a countdown), 0 for a new one.
     #[serde(default)]
     pub replaces: u32,
+    /// A button that opens the offline-code window (`familylinux code`), with this label; clicking the
+    /// notification itself does the same. Shown only by servers with actions.
+    #[serde(default)]
+    pub code_button: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,7 +145,11 @@ pub async fn notify(uid: u32, notice: &Notice) -> anyhow::Result<Delivered> {
     let own = procfs::own_uid();
     let delivery = async {
         if own == Some(uid) {
-            send(uid, notice).await
+            let (delivered, waiting) = send(uid, notice).await?;
+            if let Some(waiting) = waiting {
+                tokio::spawn(waiting.run());
+            }
+            Ok(delivered)
         } else if own == Some(0) {
             let account =
                 accounts::by_uid(uid).with_context(|| format!("no account with uid {uid}"))?;
@@ -146,11 +175,19 @@ async fn send_as(account: &Account, notice: &Notice) -> anyhow::Result<Delivered
         .env("LOGNAME", &account.name)
         .env("PATH", "/usr/bin:/bin")
         .env("XDG_RUNTIME_DIR", format!("/run/user/{}", account.uid))
+        .env(
+            "FAMILYLINUX_SOCKET",
+            SOCKET.get().map_or_else(
+                || PathBuf::from(familylinux_common::paths::SOCKET),
+                Clone::clone,
+            ),
+        )
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
+        // with a button the helper stays to listen for it, and is left running
+        .kill_on_drop(notice.code_button.is_none())
         .spawn()
         .context("cannot start the notification helper")?;
 
@@ -158,31 +195,34 @@ async fn send_as(account: &Account, notice: &Notice) -> anyhow::Result<Delivered
     stdin.write_all(&serde_json::to_vec(notice)?).await?;
     drop(stdin);
 
-    let mut reply = Vec::new();
-    child
-        .stdout
-        .take()
-        .context("no stdout")?
-        .take(MAX_REPLY)
-        .read_to_end(&mut reply)
+    // one line; the helper may stay to listen for the button
+    let mut reply = String::new();
+    tokio::io::BufReader::new(child.stdout.take().context("no stdout")?.take(MAX_REPLY))
+        .read_line(&mut reply)
         .await?;
-    child.wait().await?;
-    match serde_json::from_slice(&reply).context("the helper gave no valid reply")? {
+    if notice.code_button.is_none() {
+        child.wait().await?;
+    }
+    match serde_json::from_str(&reply).context("the helper gave no valid reply")? {
         HelperReply::Ok(delivered) => Ok(delivered),
         HelperReply::Error(message) => bail!("{message}"),
     }
 }
 
 /// The helper: reads a notice from stdin, sends it on its own user's bus and prints the reply.
+/// With a button, it then stays until the notification is closed or the button pressed (at most [`ACTION_WAIT`]).
 pub async fn helper_main() -> ExitCode {
-    let reply = match helper().await {
-        Ok(delivered) => HelperReply::Ok(delivered),
-        Err(e) => HelperReply::Error(format!("{e:#}")),
+    let (reply, waiting) = match helper().await {
+        Ok((delivered, waiting)) => (HelperReply::Ok(delivered), waiting),
+        Err(e) => (HelperReply::Error(format!("{e:#}")), None),
     };
     let ok = matches!(reply, HelperReply::Ok(_));
     match serde_json::to_string(&reply) {
         Ok(json) => println!("{json}"),
         Err(_) => return ExitCode::FAILURE,
+    }
+    if let Some(waiting) = waiting {
+        waiting.run().await;
     }
     if ok {
         ExitCode::SUCCESS
@@ -191,7 +231,7 @@ pub async fn helper_main() -> ExitCode {
     }
 }
 
-async fn helper() -> anyhow::Result<Delivered> {
+async fn helper() -> anyhow::Result<(Delivered, Option<Waiting>)> {
     let uid = procfs::own_uid().context("unknown uid")?;
     if uid == 0 {
         bail!("the notification helper does not run as root");
@@ -227,10 +267,110 @@ trait Notifications {
     fn get_capabilities(&self) -> zbus::Result<Vec<String>>;
 
     fn get_server_information(&self) -> zbus::Result<(String, String, String, String)>;
+
+    #[zbus(signal)]
+    fn action_invoked(&self, id: u32, action_key: String) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    fn notification_closed(&self, id: u32, reason: u32) -> zbus::Result<()>;
 }
 
-/// Sends the notice on the session bus of `uid`; the caller runs as that user.
-async fn send(uid: u32, notice: &Notice) -> anyhow::Result<Delivered> {
+/// A notification with the code button, listened to after it was shown.
+pub struct Waiting {
+    connection: zbus::Connection,
+    id: u32,
+    invoked: ActionInvokedStream,
+    closed: NotificationClosedStream,
+}
+
+impl Waiting {
+    /// Until the notification is closed (nothing) or its button pressed (the code window opens).
+    pub async fn run(mut self) {
+        let pressed = tokio::time::timeout(ACTION_WAIT, async {
+            loop {
+                tokio::select! {
+                    Some(signal) = self.invoked.next() => {
+                        if let Ok(args) = signal.args() {
+                            if args.id == self.id
+                                && matches!(args.action_key.as_str(), "code" | "default")
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    Some(signal) = self.closed.next() => {
+                        if signal.args().is_ok_and(|a| a.id == self.id) {
+                            return false;
+                        }
+                    }
+                    else => return false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if pressed {
+            if let Err(e) = open_code_window(&self.connection).await {
+                tracing::warn!("cannot open the code window: {e:#}");
+            }
+        }
+    }
+}
+
+/// Starts `familylinux code` in the graphical session: its variables come from the notification server's process
+/// (which is on this session's screen); the caller runs as the session's user.
+async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<()> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await?;
+    let pid = bus
+        .get_connection_unix_process_id(zbus::names::BusName::try_from(
+            "org.freedesktop.Notifications",
+        )?)
+        .await
+        .context("no process for the notification server")?;
+    let environ = std::fs::read(format!("/proc/{pid}/environ"))
+        .context("cannot read the session's environment")?;
+    let session = session_vars(&environ);
+    let cli = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("familylinux")))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/familylinux"));
+    let mut command = tokio::process::Command::new(cli);
+    command
+        .arg("code")
+        .envs(session)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(false)
+        .process_group(0);
+    for name in ["HOME", "USER", "LOGNAME", "PATH", "XDG_RUNTIME_DIR"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    if let Some(socket) = std::env::var_os("FAMILYLINUX_SOCKET")
+        .or_else(|| SOCKET.get().map(|s| s.clone().into_os_string()))
+    {
+        command.env("FAMILYLINUX_SOCKET", socket);
+    }
+    command.spawn().context("cannot start familylinux code")?;
+    Ok(())
+}
+
+/// The graphical session's variables out of a NUL-separated environment.
+fn session_vars(environ: &[u8]) -> Vec<(String, String)> {
+    environ
+        .split(|b| *b == 0)
+        .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('='))
+        .filter(|(name, _)| SESSION_VARS.contains(name))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// Sends the notice on the session bus of `uid`; the caller runs as that user. With a code button: what to listen
+/// to afterwards.
+async fn send(uid: u32, notice: &Notice) -> anyhow::Result<(Delivered, Option<Waiting>)> {
     let path = format!("/run/user/{uid}/bus");
     if !Path::new(&path).exists() {
         bail!("no session bus at {path} (not logged in?)");
@@ -256,6 +396,20 @@ async fn send(uid: u32, notice: &Notice) -> anyhow::Result<Delivered> {
         _ => "dialog-information",
     };
     let hints = HashMap::from([("urgency", Value::U8(notice.urgency.hint()))]);
+    let button = notice
+        .code_button
+        .as_deref()
+        .filter(|_| capabilities.iter().any(|c| c == "actions"));
+    let actions: Vec<&str> =
+        button.map_or_else(Vec::new, |label| vec!["default", label, "code", label]);
+    // subscribed before the notification is shown, so no press is missed
+    let streams = match button {
+        Some(_) => Some((
+            proxy.receive_action_invoked().await?,
+            proxy.receive_notification_closed().await?,
+        )),
+        None => None,
+    };
     let timeout = notice
         .timeout_ms
         .map(|ms| i32::try_from(ms).unwrap_or(i32::MAX))
@@ -267,17 +421,26 @@ async fn send(uid: u32, notice: &Notice) -> anyhow::Result<Delivered> {
             icon,
             &notice.summary,
             &body,
-            &[],
+            &actions,
             hints,
             timeout,
         )
         .await
         .context("the notification server refused the notification")?;
-    Ok(Delivered {
+    let waiting = streams.map(|(invoked, closed)| Waiting {
+        connection: connection.clone(),
         id,
-        server: format!("{name} {version}"),
-        capabilities,
-    })
+        invoked,
+        closed,
+    });
+    Ok((
+        Delivered {
+            id,
+            server: format!("{name} {version}"),
+            capabilities,
+        },
+        waiting,
+    ))
 }
 
 /// The body may hold a subset of HTML on servers with `body-markup`: names of apps or children must not.
