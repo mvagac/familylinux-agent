@@ -75,7 +75,7 @@ pub fn run(socket: &Path) -> anyhow::Result<()> {
 }
 
 /// The line above the field: the child's time left today. `None`: the account is not a child's.
-pub(crate) fn intro(status: &StatusReport, uid: u32) -> Option<String> {
+fn intro(status: &StatusReport, uid: u32) -> Option<String> {
     let child = status.children.iter().find(|c| c.uids.contains(&uid))?;
     let locale = status.locale.as_str();
     Some(match child.remaining_seconds {

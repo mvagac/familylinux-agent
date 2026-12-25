@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
+use familylinux_common::duration;
 use familylinux_common::ipc::{IpcRequest, IpcResponse, StatusReport};
-use familylinux_common::messages::Message;
 use futures_util::StreamExt;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 use zbus::object_server::SignalEmitter;
 
-use crate::{ask, code_window};
+use crate::ask;
 
 /// How often the time left is asked.
 const REFRESH: Duration = Duration::from_secs(30);
@@ -41,23 +41,24 @@ pub fn run(socket: &Path) -> anyhow::Result<()> {
 /// What the icon shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Shown {
-    /// The time left today (or no limit, or none left).
+    /// Only the time left today: `25 min`, `0 min`, `∞` (no limit).
     time: String,
-    hint: String,
     attention: bool,
 }
 
 /// What to show for `uid`; `None` when the account is not a child's.
 fn shown(status: &StatusReport, uid: u32) -> Option<Shown> {
-    let time = code_window::intro(status, uid)?;
     let remaining = status
         .children
         .iter()
-        .find(|c| c.uids.contains(&uid))
-        .and_then(|c| c.remaining_seconds);
+        .find(|c| c.uids.contains(&uid))?
+        .remaining_seconds;
     Some(Shown {
-        time,
-        hint: Message::TrayHint.text(&status.locale),
+        time: match remaining {
+            None => "∞".to_owned(),
+            Some(0) => "0 min".to_owned(),
+            Some(s) => duration::format(s),
+        },
         attention: remaining.is_some_and(|s| s <= SOON),
     })
 }
@@ -260,7 +261,7 @@ impl Item {
             ICON.to_owned(),
             Vec::new(),
             self.shown.time.clone(),
-            self.shown.hint.clone(),
+            String::new(),
         )
     }
 
@@ -319,14 +320,16 @@ mod tests {
     #[test]
     fn the_time_left_and_attention_near_the_end() {
         let plenty = shown(&report(Some(3600)), 1001).expect("a child");
-        assert_eq!(plenty.time, "Dnešný zostávajúci čas na počítači: 1 h");
-        assert_eq!(plenty.hint, "Kliknutím zadáš kód od rodiča.");
+        assert_eq!(plenty.time, "1 h");
         assert!(!plenty.attention);
-        assert!(shown(&report(Some(300)), 1001).expect("a child").attention);
-        assert!(
-            !shown(&report(None), 1001).expect("a child").attention,
-            "no limit"
+        let soon = shown(&report(Some(300)), 1001).expect("a child");
+        assert_eq!((soon.time.as_str(), soon.attention), ("5 min", true));
+        assert_eq!(
+            shown(&report(Some(0)), 1001).expect("a child").time,
+            "0 min"
         );
+        let unlimited = shown(&report(None), 1001).expect("a child");
+        assert_eq!((unlimited.time.as_str(), unlimited.attention), ("∞", false));
     }
 
     #[test]
