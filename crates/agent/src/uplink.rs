@@ -22,6 +22,10 @@ use crate::state::{AgentState, Shutdown};
 
 const CREDENTIALS_FILE: &str = "server.json";
 const HEARTBEAT: Duration = Duration::from_secs(30);
+/// How often changed daily reports go to the server (`report.day`); the first tick sends the last days.
+const REPORTS: Duration = Duration::from_secs(5 * 60);
+/// Days sent after connecting: what happened while offline (the server keeps the newest of each day).
+const REPORT_BACKFILL_DAYS: i64 = 7;
 /// The server answers every message; this long without anything from it means the connection is dead.
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -513,8 +517,19 @@ async fn session(state: Arc<AgentState>, credentials: &Credentials) -> Result<()
     // the first tick is immediate: the website shows the children's status right after connecting
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     let mut last_heard = Instant::now();
+    let mut reports = tokio::time::interval(REPORTS);
+    reports.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut sent_reports = SentReports::default();
     loop {
         tokio::select! {
+            _ = reports.tick() => {
+                for payload in sent_reports.changed(&state) {
+                    socket
+                        .send(Message::text(envelope("report.day", payload, started)))
+                        .await
+                        .map_err(|e| format!("connection lost: {e}"))?;
+                }
+            }
             _ = heartbeat.tick() => {
                 if last_heard.elapsed() > SILENCE_LIMIT {
                     return Err("the server stopped answering".into());
@@ -683,6 +698,60 @@ fn message_id() -> String {
         nanos,
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+/// Daily reports already sent on this connection, so an unchanged day is not sent again.
+#[derive(Default)]
+struct SentReports {
+    /// (child, day) → a hash of the report sent.
+    sent: std::collections::HashMap<(String, String), u64>,
+    backfilled: bool,
+}
+
+impl SentReports {
+    /// Reports that changed since sent: today and yesterday, after connecting the last week.
+    fn changed(&mut self, state: &AgentState) -> Vec<Value> {
+        let Some(policy) = state.policy() else {
+            return Vec::new();
+        };
+        let Some(today) = crate::store::parse_day(&familylinux_common::clock::today()) else {
+            return Vec::new();
+        };
+        let days = if self.backfilled { 2 } else { REPORT_BACKFILL_DAYS };
+        self.backfilled = true;
+        let mut out = Vec::new();
+        for child in &policy.children {
+            for back in (0..days).rev() {
+                let day = today - chrono::Duration::days(back);
+                let report = match crate::reports::daily(state, child, day) {
+                    Ok(report) => crate::reports::for_server(report),
+                    Err(e) => {
+                        warn!(child = %child.child_id, error = %e, "cannot read a daily report");
+                        continue;
+                    }
+                };
+                // nothing happened that day (on this computer)
+                if report.screen_seconds == 0 && report.events.is_empty() && report.domains.is_empty() {
+                    continue;
+                }
+                let Ok(payload) = serde_json::to_value(&report) else {
+                    continue;
+                };
+                let hash = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    payload.to_string().hash(&mut hasher);
+                    hasher.finish()
+                };
+                let key = (report.child_id.clone(), report.day.clone());
+                if self.sent.get(&key) != Some(&hash) {
+                    self.sent.insert(key, hash);
+                    out.push(payload);
+                }
+            }
+        }
+        out
+    }
 }
 
 fn hello(state: &AgentState) -> Value {

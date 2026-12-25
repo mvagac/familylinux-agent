@@ -16,6 +16,7 @@ mod notifier;
 mod offline_code;
 mod proc_events;
 mod processes;
+mod reports;
 mod procfs;
 mod sessions;
 mod state;

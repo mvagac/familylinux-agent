@@ -487,24 +487,8 @@ fn report(
     for child in visible {
         let mut day = first;
         while day <= last {
-            let name = day.format("%Y-%m-%d").to_string();
-            match state.store.report(&child.child_id, &name) {
-                Ok(mut r) => {
-                    use chrono::Datelike;
-                    r.limit_seconds = child
-                        .daily_quota
-                        .for_day(day.weekday())
-                        .map(|q| (i64::from(q) + r.granted_seconds).max(0) as u64);
-                    for usage in &mut r.app_limits {
-                        usage.limit_seconds = child
-                            .apps
-                            .iter()
-                            .find(|rule| rule.matcher.to_string() == usage.rule)
-                            .and_then(|rule| rule.daily_quota)
-                            .map(u64::from);
-                    }
-                    reports.push(r);
-                }
+            match crate::reports::daily(state, child, day) {
+                Ok(r) => reports.push(r),
                 Err(e) => return error(format!("cannot read the report: {e}")),
             }
             match day.succ_opt() {

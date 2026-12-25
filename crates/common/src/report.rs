@@ -1,9 +1,9 @@
-//! Daily summaries from the agent's local store (`familylinux report`). The server builds the same from the
-//! events it gets.
+//! Daily summaries from the agent's local store (`familylinux report`), also sent to the server (`report.day`).
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DailyReport {
     pub child_id: String,
     /// `YYYY-MM-DD`, the computer's local day.
@@ -28,12 +28,14 @@ pub struct DailyReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Period {
     pub from: String,
     pub to: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppUsage {
     pub id: String,
     pub name: String,
@@ -42,6 +44,7 @@ pub struct AppUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppLimitUsage {
     /// `app:<id>` or `category:<name>`.
     pub rule: String,
@@ -51,6 +54,7 @@ pub struct AppLimitUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DomainUsage {
     pub domain: String,
     pub queries: u64,
@@ -58,6 +62,7 @@ pub struct DomainUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EventEntry {
     /// `HH:MM:SS`, local time.
     pub time: String,
