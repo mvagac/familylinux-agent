@@ -78,10 +78,16 @@ Log level: `log_level` in the config, or `RUST_LOG=familylinux_agent=trace`.
 
 ```sh
 cargo install cargo-deb          # once
-cargo build --release
-cargo deb -p familylinux-agent --no-build
-# → target/debian/familylinux-agent_<version>-1_amd64.deb
+rustup target add x86_64-unknown-linux-musl; sudo apt install musl-tools   # once
+cargo build --release --workspace --target x86_64-unknown-linux-musl
+cargo deb -p familylinux-agent --no-build --target x86_64-unknown-linux-musl
+# → target/x86_64-unknown-linux-musl/debian/familylinux-agent_<version>-1_amd64.deb
 ```
+
+Static (musl): the package runs on Debian 12+, Ubuntu 22.04+ and Linux Mint 21+, whatever glibc the build machine
+has (a build linked against Debian 13's glibc needs 2.39 and does not start on Debian 12). What older systems still
+need: Linux 5.0+ (the exec guard's `FAN_OPEN_EXEC_PERM`), systemd-logind, nftables with JSON (`nft -j`).
+`deploy/deploy.sh --agent` builds it this way.
 
 The package installs `/usr/sbin/familylinux-agent`, `/usr/bin/familylinux`, `/etc/familylinux/agent.toml`
 (a conffile), the systemd unit and the PAM profile. The maintainer scripts (`packaging/debian/`):
