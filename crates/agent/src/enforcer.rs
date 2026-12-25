@@ -694,11 +694,12 @@ impl Executor {
 
 /// SIGKILLs the processes that still belong to `uid` (a pid may have been reused meanwhile); returns how many.
 fn kill_app(uid: u32, pids: &[u32]) -> usize {
-    use std::os::unix::fs::MetadataExt;
     let mut killed = 0;
     for pid in pids {
-        let owner = std::fs::metadata(format!("/proc/{pid}")).map(|m| m.uid());
-        if owner.ok() != Some(uid) {
+        // the real uid (the files in /proc/<pid> belong to root while a process is not dumpable)
+        let owner = crate::procfs::uid_of(*pid);
+        if owner != Some(uid) {
+            debug!(pid, ?owner, uid, "not closed: gone, or another user's now");
             continue;
         }
         let Some(target) = i32::try_from(*pid)

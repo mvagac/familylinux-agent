@@ -38,6 +38,8 @@ use crate::store::DnsHit;
 /// The first child's port; the next child gets the next one.
 const PORT_BASE: u16 = 5301;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(2);
+/// After a failed start (a port still in use), the next try.
+const START_RETRY: Duration = Duration::from_secs(1);
 const TCP_IDLE: Duration = Duration::from_secs(10);
 /// Queries answered at the same time per child; more are dropped (the client retries).
 const MAX_IN_FLIGHT: usize = 256;
@@ -381,11 +383,13 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
     let mut changes = state.policy_changes.subscribe();
     loop {
         let mut servers = JoinSet::new();
+        let mut failed = false;
         if let Some(policy) = state.policy() {
             for (index, child) in policy.children.iter().enumerate() {
                 if let Err(e) = start(&mut servers, &state, child, port(index)).await {
-                    // the child's DNS stays redirected to a closed port: no DNS (fail closed)
+                    // the child's DNS stays redirected to a closed port: no DNS (fail closed) until a retry works
                     error!(child = %child.child_id, "cannot start the DNS proxy: {e:#}");
+                    failed = true;
                 }
             }
         }
@@ -397,7 +401,9 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
                 }
                 info!("the policy changed, restarting the DNS proxy");
             }
+            _ = tokio::time::sleep(START_RETRY), if failed => info!("starting the DNS proxy again"),
         }
+        // also ends the queries in flight: they hold the sockets, which must be free for the next start
         servers.shutdown().await;
     }
 }
@@ -434,7 +440,7 @@ async fn start(
             TcpListener::bind(address).await,
         ) {
             (Ok(udp), Ok(tcp)) => {
-                servers.spawn(serve_udp(proxy.clone(), Arc::new(udp)));
+                servers.spawn(serve_udp(proxy.clone(), udp));
                 servers.spawn(serve_tcp(proxy.clone(), tcp));
                 bound += 1;
             }
@@ -449,39 +455,52 @@ async fn start(
     Ok(())
 }
 
-async fn serve_udp(proxy: Arc<ChildProxy>, socket: Arc<UdpSocket>) {
+/// Only this task holds the socket (queries hand their answers back), so that it is free for the next start as
+/// soon as this task ends.
+async fn serve_udp(proxy: Arc<ChildProxy>, socket: UdpSocket) {
     let mut buffer = vec![0; 4096];
+    let mut queries = JoinSet::new();
     loop {
-        let (n, peer) = match socket.recv_from(&mut buffer).await {
-            Ok(received) => received,
-            Err(e) => {
-                debug!("receiving a query failed: {e}");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                continue;
+        tokio::select! {
+            received = socket.recv_from(&mut buffer) => {
+                let (n, peer) = match received {
+                    Ok(received) => received,
+                    Err(e) => {
+                        debug!("receiving a query failed: {e}");
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        continue;
+                    }
+                };
+                let Ok(permit) = proxy.in_flight.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let query = buffer[..n].to_vec();
+                let proxy = proxy.clone();
+                queries.spawn(async move {
+                    let response = proxy.handle(&query, false).await;
+                    drop(permit);
+                    response.map(|r| (r, peer))
+                });
             }
-        };
-        let Ok(permit) = proxy.in_flight.clone().try_acquire_owned() else {
-            continue;
-        };
-        let query = buffer[..n].to_vec();
-        let (proxy, socket) = (proxy.clone(), socket.clone());
-        tokio::spawn(async move {
-            if let Some(response) = proxy.handle(&query, false).await {
-                let _ = socket.send_to(&response, peer).await;
+            Some(done) = queries.join_next() => {
+                if let Ok(Some((response, peer))) = done {
+                    let _ = socket.send_to(&response, peer).await;
+                }
             }
-            drop(permit);
-        });
+        }
     }
 }
 
 async fn serve_tcp(proxy: Arc<ChildProxy>, listener: TcpListener) {
+    let mut connections = JoinSet::new();
     loop {
+        while connections.try_join_next().is_some() {}
         let Ok((mut stream, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(10)).await;
             continue;
         };
         let proxy = proxy.clone();
-        tokio::spawn(async move {
+        connections.spawn(async move {
             while let Ok(Ok(query)) = tokio::time::timeout(TCP_IDLE, read_framed(&mut stream)).await
             {
                 let Ok(_permit) = proxy.in_flight.clone().try_acquire_owned() else {

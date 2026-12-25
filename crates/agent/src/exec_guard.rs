@@ -200,7 +200,7 @@ fn decide(shared: &Shared, state: &AgentState, pid: u32, fd: i32) -> Option<Refu
     {
         return None;
     }
-    let uid = real_uid(pid)?;
+    let uid = crate::procfs::uid_of(pid)?;
     let policy = state.policy()?;
     let child = policy.child_of_uid(uid)?;
     let rules = &balances.get(&child.child_id)?.rules;
@@ -221,17 +221,6 @@ fn decide(shared: &Shared, state: &AgentState, pid: u32, fd: i32) -> Option<Refu
 }
 
 /// The real uid from `/proc/<pid>/status` (does not wait for the starting program).
-fn real_uid(pid: u32) -> Option<u32> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
-}
-
 fn build_identifier(state: &AgentState) -> Identifier {
     let policy = state.policy();
     let catalog = policy
@@ -460,7 +449,7 @@ mod tests {
 
     #[test]
     fn own_uid_from_status() {
-        let uid = real_uid(std::process::id()).expect("own status");
+        let uid = crate::procfs::uid_of(std::process::id()).expect("own status");
         assert_eq!(Some(uid), procfs::own_uid());
     }
 }

@@ -74,6 +74,11 @@ pub fn parse_stat(stat: &str) -> Option<(String, u32, u64)> {
 }
 
 /// The real uid from `/proc/<pid>/status` (`Uid: real effective saved fs`).
+/// The real uid of a process, from its `status`.
+pub fn uid_of(pid: u32) -> Option<u32> {
+    parse_status_uid(&std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?)
+}
+
 pub fn parse_status_uid(status: &str) -> Option<u32> {
     status
         .lines()

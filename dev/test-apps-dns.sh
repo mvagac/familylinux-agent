@@ -85,10 +85,15 @@ connect() { # address port → connected, rejected (fast) or timeout
 game_running() { pgrep -u "$TEST_USER" -f net.minecraft >/dev/null && echo running || echo closed; }
 start_game() { as_child bash -c "$GAME_CMD" >/dev/null 2>&1 & }
 # waits up to $1 seconds for the fake game to be closed; prints running or closed
-wait_closed() { for _ in $(seq $(($1 * 2))); do [ "$(game_running)" = closed ] && break; sleep 0.5; done; game_running; }
+wait_closed() {
+    for _ in $(seq $(($1 * 2))); do [ "$(game_running)" = closed ] && break; sleep 0.5; done
+    # for a look at a failure: the child's processes then (the agent's log has the times too)
+    [ "$(game_running)" = running ] && { echo "== $(date +%T.%N) still running"; ps -o pid,ppid,uid,ruid,stat,wchan:24,cmd -u "$TEST_USER"; } >> /tmp/familylinux-test-diag.txt
+    game_running
+}
 apply() { "$@" >/dev/null || { echo "failed: $*"; exit 1; }; sleep 1.5; } # a policy change, then the DNS proxy restarts
 
-rm -rf "$D" && mkdir -p "$D"
+rm -rf "$D" /tmp/familylinux-test-diag.txt && mkdir -p "$D"
 cat > "$D/agent.toml" <<CONF
 policy_file = "$D/policy.json"
 state_dir = "$D/state"
