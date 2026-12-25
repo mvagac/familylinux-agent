@@ -147,7 +147,10 @@ pub async fn notify(uid: u32, notice: &Notice) -> anyhow::Result<Delivered> {
         if own == Some(uid) {
             let (delivered, waiting) = send(uid, notice).await?;
             if let Some(waiting) = waiting {
-                tokio::spawn(waiting.run());
+                tokio::spawn(async move {
+                    let outcome = waiting.run().await;
+                    tracing::info!("notification for uid {uid}: {outcome}");
+                });
             }
             Ok(delivered)
         } else if own == Some(0) {
@@ -197,11 +200,23 @@ async fn send_as(account: &Account, notice: &Notice) -> anyhow::Result<Delivered
 
     // one line; the helper may stay to listen for the button
     let mut reply = String::new();
-    tokio::io::BufReader::new(child.stdout.take().context("no stdout")?.take(MAX_REPLY))
-        .read_line(&mut reply)
-        .await?;
+    let mut lines =
+        tokio::io::BufReader::new(child.stdout.take().context("no stdout")?.take(MAX_REPLY));
+    lines.read_line(&mut reply).await?;
+    let uid = account.uid;
     if notice.code_button.is_none() {
         child.wait().await?;
+    } else {
+        // the helper reports whether the button was pressed, then ends
+        tokio::spawn(async move {
+            let mut outcome = String::new();
+            let read =
+                tokio::time::timeout(ACTION_WAIT + TIMEOUT, lines.read_line(&mut outcome)).await;
+            if matches!(read, Ok(Ok(n)) if n > 0) {
+                tracing::info!("notification for uid {uid}: {}", outcome.trim_end());
+            }
+            let _ = child.wait().await;
+        });
     }
     match serde_json::from_str(&reply).context("the helper gave no valid reply")? {
         HelperReply::Ok(delivered) => Ok(delivered),
@@ -222,7 +237,8 @@ pub async fn helper_main() -> ExitCode {
         Err(_) => return ExitCode::FAILURE,
     }
     if let Some(waiting) = waiting {
-        waiting.run().await;
+        // a second line, for the agent's log
+        println!("{}", waiting.run().await);
     }
     if ok {
         ExitCode::SUCCESS
@@ -283,43 +299,67 @@ pub struct Waiting {
     closed: NotificationClosedStream,
 }
 
+/// `NotificationClosed` reason: the notification expired. Its pop-up went away, but some desktops (Cinnamon, GNOME)
+/// keep it in their list, where the button can still be pressed.
+const CLOSED_EXPIRED: u32 = 1;
+/// How long a press may come after the close: the server may send them in either order.
+const PRESS_AFTER_CLOSE: Duration = Duration::from_secs(1);
+
 impl Waiting {
-    /// Until the notification is closed (nothing) or its button pressed (the code window opens).
-    pub async fn run(mut self) {
-        let pressed = tokio::time::timeout(ACTION_WAIT, async {
+    /// Until the notification is closed (nothing) or its button pressed (the code window opens), at most
+    /// [`ACTION_WAIT`]. Returns what happened, for the agent's log.
+    pub async fn run(mut self) -> String {
+        let id = self.id;
+        let outcome = tokio::time::timeout(ACTION_WAIT, async {
             loop {
                 tokio::select! {
+                    // a press waiting next to a close wins
+                    biased;
                     Some(signal) = self.invoked.next() => {
-                        if let Ok(args) = signal.args() {
-                            if args.id == self.id
-                                && matches!(args.action_key.as_str(), "code" | "default")
-                            {
-                                return true;
-                            }
+                        if signal.args().is_ok_and(|a| is_press(id, a.id, &a.action_key)) {
+                            return Ok(());
                         }
                     }
                     Some(signal) = self.closed.next() => {
-                        if signal.args().is_ok_and(|a| a.id == self.id) {
-                            return false;
+                        let Ok(args) = signal.args() else { continue };
+                        if args.id != id || args.reason == CLOSED_EXPIRED {
+                            continue;
                         }
+                        let reason = args.reason;
+                        let press = tokio::time::timeout(PRESS_AFTER_CLOSE, async {
+                            while let Some(signal) = self.invoked.next().await {
+                                if signal.args().is_ok_and(|a| is_press(id, a.id, &a.action_key)) {
+                                    return true;
+                                }
+                            }
+                            false
+                        });
+                        return if press.await.unwrap_or(false) { Ok(()) } else { Err(format!("closed (reason {reason})")) };
                     }
-                    else => return false,
+                    else => return Err("the session bus went away".to_owned()),
                 }
             }
         })
         .await
-        .unwrap_or(false);
-        if pressed {
-            if let Err(e) = open_code_window(&self.connection).await {
-                tracing::warn!("cannot open the code window: {e:#}");
-            }
+        .unwrap_or_else(|_| Err("not pressed in time".to_owned()));
+        match outcome {
+            Ok(()) => match open_code_window(&self.connection).await {
+                Ok(pid) => format!("code button pressed: the code window started (pid {pid})"),
+                Err(e) => format!("code button pressed, but the code window did not start: {e:#}"),
+            },
+            Err(why) => format!("code button not pressed: {why}"),
         }
     }
 }
 
+/// Whether `ActionInvoked(invoked, key)` is a press of notification `id`'s button or of the notification itself.
+fn is_press(id: u32, invoked: u32, key: &str) -> bool {
+    invoked == id && matches!(key, "code" | "default")
+}
+
 /// Starts `familylinux code` in the graphical session: its variables come from the notification server's process
 /// (which is on this session's screen); the caller runs as the session's user.
-async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<()> {
+async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<u32> {
     let bus = zbus::fdo::DBusProxy::new(connection).await?;
     let pid = bus
         .get_connection_unix_process_id(zbus::names::BusName::try_from(
@@ -354,8 +394,8 @@ async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<()> {
     {
         command.env("FAMILYLINUX_SOCKET", socket);
     }
-    command.spawn().context("cannot start familylinux code")?;
-    Ok(())
+    let child = command.spawn().context("cannot start familylinux code")?;
+    child.id().context("familylinux code ended at once")
 }
 
 /// The graphical session's variables out of a NUL-separated environment.
@@ -460,6 +500,14 @@ fn escape_markup(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_is_the_button_or_the_notification_itself() {
+        assert!(is_press(7, 7, "code"));
+        assert!(is_press(7, 7, "default"));
+        assert!(!is_press(7, 8, "code"), "another notification");
+        assert!(!is_press(7, 7, "other"), "another action");
+    }
 
     #[test]
     fn escapes_markup() {
