@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use familylinux_common::ipc::{ChildAction, IpcRequest, IpcResponse};
+use familylinux_common::ipc::{ChildAction, IpcRequest, IpcResponse, LearnAction};
 use familylinux_common::policy::Policy;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -620,16 +620,25 @@ fn received(state: &Arc<AgentState>, text: &str, replies: &mpsc::Sender<(&'stati
             let (state, replies) = (state.clone(), replies.clone());
             // commands may take seconds (a lock test): the connection keeps going meanwhile
             tokio::spawn(async move {
+                let mut names = None;
                 let (ok, text) = match request {
                     Ok(request) => match crate::ipc::execute(&state, request).await {
                         IpcResponse::Ok { message } => (true, message),
                         IpcResponse::Error { message } => (false, message),
+                        IpcResponse::Learned { names: learned } => {
+                            let text = format!("{} names", learned.len());
+                            names = Some(learned);
+                            (true, text)
+                        }
                         other => (false, format!("unexpected answer: {other:?}")),
                     },
                     Err(error) => (false, error),
                 };
                 info!(command = command_id, ok, "command from the server: {text}");
-                let reply = json!({"commandId": command_id, "ok": ok, "message": text});
+                let mut reply = json!({"commandId": command_id, "ok": ok, "message": text});
+                if let Some(names) = names {
+                    reply["names"] = json!(names);
+                }
                 let _ = replies.send(("command.result", reply)).await;
             });
         }
@@ -661,6 +670,21 @@ fn command_request(kind: &str, payload: &Value) -> Result<IpcRequest, String> {
             action: ChildAction::Logout,
         },
         "command.test_lock" => IpcRequest::TestLock { child_id },
+        "command.learn" => IpcRequest::Learn {
+            child_id,
+            action: match payload.get("action").and_then(Value::as_str) {
+                Some("start") => LearnAction::Start {
+                    seconds: payload
+                        .get("seconds")
+                        .and_then(Value::as_u64)
+                        .ok_or("learn start without seconds")?,
+                },
+                Some("take") => LearnAction::Take,
+                Some("cancel") => LearnAction::Cancel,
+                Some("status") => LearnAction::Status,
+                _ => return Err("learn needs an action: start, take, cancel or status".into()),
+            },
+        },
         "command.message" => IpcRequest::Message {
             child_id,
             text: payload
@@ -775,11 +799,13 @@ fn hello(state: &AgentState) -> Value {
 /// Per child: logged in, time used and left. Apps and websites come in the reports (2c).
 fn heartbeat_payload(state: &AgentState) -> Value {
     let report = state.status_report(Some(0));
+    let learning = state.learning.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
     let children: Vec<Value> = report
         .children
         .iter()
         .map(|c| {
-            json!({
+            let mut child = json!({
                 "childId": c.child_id,
                 "loggedIn": c.logged_in,
                 "usedSeconds": c.used_seconds,
@@ -787,7 +813,15 @@ fn heartbeat_payload(state: &AgentState) -> Value {
                 "limitSeconds": c.limit_seconds,
                 "outOfTime": c.out_of_time,
                 "internet": c.internet,
-            })
+            });
+            // whitelist learning, for the website: time left (0: ended, the names wait to be taken) and names seen
+            if let Some(l) = learning.get(&c.child_id) {
+                child["learning"] = json!({
+                    "secondsLeft": l.until.saturating_duration_since(now).as_secs(),
+                    "names": l.names.len(),
+                });
+            }
+            child
         })
         .collect();
     json!({
@@ -918,6 +952,30 @@ mod tests {
         assert!(command_request("command.grant_time", &child).is_err());
         assert!(command_request("command.message", &child).is_err());
         assert!(command_request("command.run", &child).is_err());
+        let learn = json!({"childId": "anna", "action": "start", "seconds": 600});
+        assert_eq!(
+            command_request("command.learn", &learn),
+            Ok(IpcRequest::Learn {
+                child_id: "anna".into(),
+                action: LearnAction::Start { seconds: 600 }
+            })
+        );
+        let take = json!({"childId": "anna", "action": "take"});
+        assert!(matches!(
+            command_request("command.learn", &take),
+            Ok(IpcRequest::Learn {
+                action: LearnAction::Take,
+                ..
+            })
+        ));
+        // `stop` would change the policy: never from the server
+        assert!(
+            command_request(
+                "command.learn",
+                &json!({"childId": "anna", "action": "stop"})
+            )
+            .is_err()
+        );
         assert!(command_request("command.lock_now", &json!({})).is_err());
     }
 

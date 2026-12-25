@@ -72,6 +72,9 @@ pub enum LearnAction {
     Stop,
     /// End it without adding anything.
     Cancel,
+    /// End it and hand over the recorded names without adding them ([`IpcResponse::Learned`]): the website lets
+    /// the parent choose, then sends the whitelist in the policy.
+    Take,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +99,10 @@ pub enum IpcResponse {
     },
     Reports {
         reports: Vec<DailyReport>,
+    },
+    /// The answer to [`LearnAction::Take`]: name → queries.
+    Learned {
+        names: std::collections::BTreeMap<String, u64>,
     },
     /// The answer to `LoginCheck`; the message is shown to the child.
     Login {

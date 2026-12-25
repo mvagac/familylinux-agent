@@ -38,6 +38,8 @@ pub enum Detail {
     LearningCancelled,
     /// Learning ended: this many names added to the whitelist.
     LearningAdded(usize),
+    /// Learning ended: this many names handed to the website for the parent to choose from.
+    LearningEnded(usize),
     /// A login refused: the service (`gdm-password`) and why.
     LoginRefused {
         service: String,
@@ -129,6 +131,7 @@ impl Detail {
             LearningStarted => "learning-started",
             LearningCancelled => "learning-cancelled",
             LearningAdded(_) => "learning-added",
+            LearningEnded(_) => "learning-ended",
             LoginRefused { refusal, .. } => refusal.code(),
             LockTestOk => "lock-test-ok",
             LockTestFailed => "lock-test-failed",
@@ -147,7 +150,7 @@ impl Detail {
             GrantedByParent(time) | GrantedWithCode(time) => vec![("time", time.clone())],
             AppClosed { app, rule } => vec![("app", app.clone()), ("rule", rule.clone())],
             AppNotStarted(app) => vec![("app", app.clone())],
-            LearningAdded(n) => vec![("count", n.to_string())],
+            LearningAdded(n) | LearningEnded(n) => vec![("count", n.to_string())],
             AppMinutesLeft { rule, minutes } => {
                 vec![("rule", rule.clone()), ("minutes", minutes.to_string())]
             }
@@ -265,6 +268,12 @@ impl Detail {
             (LearningAdded(n), "fr") => format!("adresses ajoutées : {n}"),
             (LearningAdded(n), _) => format!("{n} names added"),
 
+            (LearningEnded(n), "sk") => format!("skončilo, adresy na posúdenie: {n}"),
+            (LearningEnded(n), "de") => format!("beendet, Adressen zur Prüfung: {n}"),
+            (LearningEnded(n), "es") => format!("terminado, direcciones para revisar: {n}"),
+            (LearningEnded(n), "fr") => format!("terminé, adresses à examiner : {n}"),
+            (LearningEnded(n), _) => format!("ended, {n} names to review"),
+
             (LoginRefused { service, refusal }, lang) => {
                 format!("{service}: {}", refusal.message(lang))
             }
@@ -334,6 +343,7 @@ mod tests {
             Detail::LearningStarted,
             Detail::LearningCancelled,
             Detail::LearningAdded(3),
+            Detail::LearningEnded(3),
             Detail::LockTestOk,
             Detail::LockTestFailed,
             Detail::LockFailed,

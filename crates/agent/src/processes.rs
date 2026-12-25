@@ -362,6 +362,9 @@ fn homes(users: &Users) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Tests that start a fake game as this user take turns: each one's scan would see the other's game.
+    static FAKE_GAMES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn users() {
         assert!(Users::AllRegular.contains(1000));
@@ -385,6 +388,7 @@ mod tests {
 
     #[test]
     fn an_app_started_later_is_published_at_once() {
+        let _turn = FAKE_GAMES.lock().unwrap_or_else(|e| e.into_inner());
         use std::os::unix::process::CommandExt;
         let uid = procfs::read(Path::new("/proc"), std::process::id())
             .expect("self")
@@ -417,6 +421,7 @@ mod tests {
 
     #[test]
     fn a_late_fork_event_does_not_hide_the_app() {
+        let _turn = FAKE_GAMES.lock().unwrap_or_else(|e| e.into_inner());
         use std::os::unix::process::CommandExt;
         let own = std::process::id();
         let uid = procfs::read(Path::new("/proc"), own).expect("self").uid;

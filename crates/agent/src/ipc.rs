@@ -253,9 +253,14 @@ fn learn(state: &AgentState, child_id: &str, action: LearnAction) -> IpcResponse
             all.insert(child_id.to_owned(), Learning::new(now, length));
             log_detail(state, child_id, "learning", Detail::LearningStarted);
             info!(child = %child_id, seconds = length.as_secs(), "learning started");
+            let then = if state.uplink.credentials.borrow().is_some() {
+                "Then finish it on the website and choose the sites to allow.".to_owned()
+            } else {
+                format!("Then: sudo familylinux dns {child_id} learn stop")
+            };
             format!(
                 "Learning for {child_id} until {}: open the sites now (as {child_id}); the whitelist lets \
-                 everything through meanwhile and notes it.\nThen: sudo familylinux dns {child_id} learn stop",
+                 everything through meanwhile and notes it.\n{then}",
                 (clock::now() + chrono::Duration::from_std(length).unwrap_or_default())
                     .format("%H:%M")
             )
@@ -284,7 +289,26 @@ fn learn(state: &AgentState, child_id: &str, action: LearnAction) -> IpcResponse
             }
             None => format!("{child_id}: not learning"),
         },
+        LearnAction::Take => {
+            let Some(learned) = all.remove(child_id) else {
+                return error(format!("{child_id} is not learning"));
+            };
+            drop(all);
+            let count = learned.names.len();
+            log_detail(state, child_id, "learning", Detail::LearningEnded(count));
+            info!(child = %child_id, names = count, "learning ended, names handed to the server");
+            return IpcResponse::Learned {
+                names: learned.names,
+            };
+        }
         LearnAction::Stop => {
+            // enrolled, the website owns the whitelist: keep the names for it (`set_policy` would refuse later)
+            if state.uplink.credentials.borrow().is_some() {
+                return error(format!(
+                    "this computer is managed by the website: finish the learning of {child_id} there \
+                     (the child's rules, \"Learn sites\"), and choose the sites to allow"
+                ));
+            }
             let Some(learned) = all.remove(child_id) else {
                 return error(format!(
                     "{child_id} is not learning: start with `learn start`"
@@ -560,4 +584,87 @@ fn log_detail(state: &AgentState, child_id: &str, kind: &str, detail: Detail) {
     state
         .store
         .log_event(child_id, kind, &detail.entry(&locale));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use familylinux_common::config::AgentConfig;
+    use familylinux_common::policy::Policy;
+
+    fn whitelist_state(dir: &str) -> AgentState {
+        let mut policy =
+            Policy::from_json(include_str!("../../../examples/policy.json")).expect("example");
+        policy.children[0].dns.mode = FilterMode::Whitelist;
+        let state_dir = std::env::temp_dir().join(format!("fl-ipc-{dir}-{}", std::process::id()));
+        AgentState::new(
+            AgentConfig {
+                state_dir: state_dir.clone(),
+                policy_file: Some(state_dir.join("policy.json")),
+                ..Default::default()
+            },
+            Some(policy),
+        )
+    }
+
+    fn learn_now(state: &AgentState, action: LearnAction) -> IpcResponse {
+        learn(state, "c1", action)
+    }
+
+    #[test]
+    fn the_website_takes_the_learned_names() {
+        let state = whitelist_state("take");
+        assert!(matches!(
+            learn_now(&state, LearnAction::Start { seconds: 600 }),
+            IpcResponse::Ok { .. }
+        ));
+        {
+            let mut all = state.learning.lock().expect("lock");
+            let l = all.get_mut("c1").expect("learning");
+            l.record("upload.wikimedia.org", Instant::now());
+            l.record("upload.wikimedia.org", Instant::now());
+        }
+        let IpcResponse::Learned { names } = learn_now(&state, LearnAction::Take) else {
+            panic!("no names")
+        };
+        assert_eq!(names["upload.wikimedia.org"], 2);
+        assert!(state.learning.lock().expect("lock").is_empty());
+        // the policy is not touched: the website sends the whitelist
+        assert!(
+            state.policy().expect("policy").children[0]
+                .dns
+                .allow
+                .is_empty()
+        );
+        assert!(matches!(
+            learn_now(&state, LearnAction::Take),
+            IpcResponse::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn stop_while_enrolled_keeps_the_names_for_the_website() {
+        let state = whitelist_state("stop");
+        learn_now(&state, LearnAction::Start { seconds: 600 });
+        state
+            .learning
+            .lock()
+            .expect("lock")
+            .get_mut("c1")
+            .expect("learning")
+            .record("example.org", Instant::now());
+        state
+            .uplink
+            .credentials
+            .send_replace(Some(crate::uplink::Credentials {
+                server: "https://familylinux.org".into(),
+                device_id: "d1".into(),
+                device_secret: "secret".into(),
+            }));
+        assert!(matches!(
+            learn_now(&state, LearnAction::Stop),
+            IpcResponse::Error { .. }
+        ));
+        assert_eq!(state.learning.lock().expect("lock")["c1"].names.len(), 1);
+    }
 }
