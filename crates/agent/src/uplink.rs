@@ -2,8 +2,9 @@
 //! credentials (root only, in the state directory), and one WebSocket with `hello`, a `heartbeat` every 30 s and
 //! reconnects with backoff.
 //!
-//! Policy and commands from the server come in phase 2c: until then the server's messages other than `ack`
-//! are logged and ignored, and the policy stays local.
+//! The server sends the policy (`policy.update`, stored in the policy file so it holds offline) and commands
+//! (grant time, lock, log out, lock test, message, whitelist learning); the agent sends daily reports, tamper
+//! reports and redeemed offline codes, kept while offline.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

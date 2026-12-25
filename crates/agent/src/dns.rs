@@ -10,8 +10,9 @@
 //! Blocked names get 0.0.0.0 / :: (fails fast in browsers). The proxy's own upstream queries carry
 //! `network::OWN_MARK`, so they are never redirected back to it.
 //!
-//! Not implemented yet: public blocklists and allow bundles (from the server's catalog), the domain log for
-//! reports (phase 4).
+//! Each answered name is counted per child and day for the reports (`DnsHit`, kept by the store).
+//!
+//! Not implemented yet: public blocklists and allow bundles (from the server's catalog).
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
