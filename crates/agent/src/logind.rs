@@ -19,6 +19,9 @@ pub trait Manager {
     /// (GNOME, KDE do; a bare sway without swayidle does not).
     fn lock_session(&self, session_id: &str) -> zbus::Result<()>;
 
+    /// The object path of a session.
+    fn get_session(&self, session_id: &str) -> zbus::Result<OwnedObjectPath>;
+
     fn terminate_session(&self, session_id: &str) -> zbus::Result<()>;
 
     /// Ends every session of the user and kills all their processes.
@@ -41,6 +44,9 @@ pub trait Manager {
     default_service = "org.freedesktop.login1"
 )]
 pub trait Session {
+    /// Tells logind whether the session's screen is locked (the session's user or root may).
+    fn set_locked_hint(&self, locked: bool) -> zbus::Result<()>;
+
     #[zbus(property)]
     fn id(&self) -> zbus::Result<String>;
 

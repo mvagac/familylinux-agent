@@ -20,6 +20,7 @@ mod proc_events;
 mod processes;
 mod procfs;
 mod reports;
+mod screen_locker;
 mod sessions;
 mod state;
 mod store;
@@ -79,6 +80,10 @@ async fn main() -> anyhow::Result<ExitCode> {
     // the agent started again as a child user to send a notification (see notifier.rs)
     if std::env::args().nth(1).as_deref() == Some(notifier::HELPER_FLAG) {
         return Ok(notifier::helper_main().await);
+    }
+    // the agent started again as a child user to lock the screen with the desktop's locker (screen_locker.rs)
+    if std::env::args().nth(1).as_deref() == Some(screen_locker::HELPER_FLAG) {
+        return Ok(screen_locker::helper_main().await);
     }
     let args = Args::parse();
     if args.remove_browser_policies {

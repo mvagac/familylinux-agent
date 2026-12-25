@@ -172,12 +172,15 @@ pub async fn notify(uid: u32, notice: &Notice) -> anyhow::Result<Delivered> {
         .context("the notification timed out")?
 }
 
-/// Starts the helper as `account` and passes the notice on stdin.
-async fn send_as(account: &Account, notice: &Notice) -> anyhow::Result<Delivered> {
-    let mut child = tokio::process::Command::new("/proc/self/exe")
-        .arg(HELPER_FLAG)
-        .uid(account.uid)
-        .gid(account.gid)
+/// The agent started again with `flag` as `account` (a helper on the child's session bus): a clean environment;
+/// the user is switched only when the agent runs as root (as the same user in development).
+pub(crate) fn helper_command(account: &Account, flag: &str) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("/proc/self/exe");
+    command.arg(flag);
+    if procfs::own_uid() != Some(account.uid) {
+        command.uid(account.uid).gid(account.gid);
+    }
+    command
         .env_clear()
         .env("HOME", &account.home)
         .env("USER", &account.name)
@@ -191,7 +194,13 @@ async fn send_as(account: &Account, notice: &Notice) -> anyhow::Result<Delivered
                 Clone::clone,
             ),
         )
-        .current_dir("/")
+        .current_dir("/");
+    command
+}
+
+/// Starts the helper as `account` and passes the notice on stdin.
+async fn send_as(account: &Account, notice: &Notice) -> anyhow::Result<Delivered> {
+    let mut child = helper_command(account, HELPER_FLAG)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -371,16 +380,7 @@ fn is_press(id: u32, invoked: u32, key: &str) -> bool {
 /// Returns its pid and which display it got (for the agent's log: names and values of DISPLAY, WAYLAND_DISPLAY,
 /// XDG_SESSION_TYPE; nothing secret). Its error output goes to `familylinux-code.log` in the runtime directory.
 async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<(u32, String)> {
-    let bus = zbus::fdo::DBusProxy::new(connection).await?;
-    let pid = bus
-        .get_connection_unix_process_id(zbus::names::BusName::try_from(
-            "org.freedesktop.Notifications",
-        )?)
-        .await
-        .context("no process for the notification server")?;
-    let environ = std::fs::read(format!("/proc/{pid}/environ"))
-        .context("cannot read the session's environment")?;
-    let session = session_vars(&environ);
+    let (pid, session) = session_environment(connection).await?;
     let display = session
         .iter()
         .filter(|(name, _)| {
@@ -436,6 +436,36 @@ async fn open_code_window(connection: &zbus::Connection) -> anyhow::Result<(u32,
     let child = command.spawn().context("cannot start familylinux code")?;
     let pid = child.id().context("familylinux code ended at once")?;
     Ok((pid, display))
+}
+
+/// The graphical session's variables ([`SESSION_VARS`]), from the environment of the notification server's
+/// process (on the session's screen), and that process id. The caller runs as the session's user.
+pub(crate) async fn session_environment(
+    connection: &zbus::Connection,
+) -> anyhow::Result<(u32, Vec<(String, String)>)> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await?;
+    let pid = bus
+        .get_connection_unix_process_id(zbus::names::BusName::try_from(
+            "org.freedesktop.Notifications",
+        )?)
+        .await
+        .context("no process for the notification server")?;
+    let environ = std::fs::read(format!("/proc/{pid}/environ"))
+        .context("cannot read the session's environment")?;
+    Ok((pid, session_vars(&environ)))
+}
+
+/// The session bus of `uid` (the caller runs as that user).
+pub(crate) async fn session_bus(uid: u32) -> anyhow::Result<zbus::Connection> {
+    let path = format!("/run/user/{uid}/bus");
+    if !Path::new(&path).exists() {
+        bail!("no session bus at {path} (not logged in?)");
+    }
+    Ok(
+        zbus::connection::Builder::address(format!("unix:path={path}").as_str())?
+            .build()
+            .await?,
+    )
 }
 
 /// The graphical session's variables out of a NUL-separated environment.

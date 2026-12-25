@@ -547,6 +547,8 @@ pub struct Executor {
     state: Arc<AgentState>,
     notifier: Arc<Notifier>,
     conn: tokio::sync::Mutex<Option<Connection>>,
+    /// Sessions locked with the desktop's own locker (Cinnamon, MATE, XFCE), watched by a helper.
+    lockers: Arc<crate::screen_locker::Watched>,
 }
 
 impl Executor {
@@ -555,6 +557,7 @@ impl Executor {
             state,
             notifier: Arc::new(Notifier::default()),
             conn: tokio::sync::Mutex::new(None),
+            lockers: Arc::default(),
         }
     }
 
@@ -580,11 +583,17 @@ impl Executor {
             }
             Action::Lock { session } if dry => info!(child_id, session, "dry run: lock"),
             Action::Lock { session } => {
+                let uid = self.state.sessions.borrow().get(&session).map(|s| s.uid);
+                let id = session.clone();
                 if let Err(e) = self
-                    .manager(|m| async move { m.lock_session(&session).await })
+                    .manager(|m| async move { m.lock_session(&id).await })
                     .await
                 {
                     warn!(child_id, "cannot lock the session: {e:#}");
+                }
+                // and with the desktop's own locker where logind's lock does not reach it (screen_locker.rs)
+                if let (Some(uid), Ok(system)) = (uid, self.system().await) {
+                    self.lockers.lock(system, session, uid);
                 }
             }
             Action::Terminate { uid } if dry => info!(child_id, uid, "dry run: log out"),
@@ -623,19 +632,23 @@ impl Executor {
     }
 
     /// Calls logind, connecting (again) when needed.
+    /// The system bus connection (made again after it failed).
+    async fn system(&self) -> anyhow::Result<Connection> {
+        let mut guard = self.conn.lock().await;
+        if guard.is_none() {
+            *guard = Some(Connection::system().await?);
+        }
+        guard
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no connection"))
+    }
+
     async fn manager<F, Fut>(&self, call: F) -> anyhow::Result<()>
     where
         F: FnOnce(ManagerProxy<'static>) -> Fut,
         Fut: Future<Output = zbus::Result<()>>,
     {
-        let mut guard = self.conn.lock().await;
-        if guard.is_none() {
-            *guard = Some(Connection::system().await?);
-        }
-        let conn = guard
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("no connection"))?;
-        drop(guard);
+        let conn = self.system().await?;
         let manager = ManagerProxy::new(&conn).await?;
         let result = tokio::time::timeout(DBUS_TIMEOUT, call(manager)).await;
         match result {
