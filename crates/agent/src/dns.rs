@@ -38,6 +38,8 @@ use crate::store::DnsHit;
 /// The first child's port; the next child gets the next one.
 const PORT_BASE: u16 = 5301;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a start waits for its port to be free.
+const BIND_PATIENCE: Duration = Duration::from_secs(2);
 /// After a failed start (a port still in use), the next try.
 const START_RETRY: Duration = Duration::from_secs(1);
 const TCP_IDLE: Duration = Duration::from_secs(10);
@@ -435,24 +437,43 @@ async fn start(
         IpAddr::V6(Ipv6Addr::LOCALHOST),
     ] {
         let address = SocketAddr::new(ip, port);
-        match (
-            UdpSocket::bind(address).await,
-            TcpListener::bind(address).await,
-        ) {
-            (Ok(udp), Ok(tcp)) => {
+        match bind(address).await {
+            Ok((udp, tcp)) => {
                 servers.spawn(serve_udp(proxy.clone(), udp));
                 servers.spawn(serve_tcp(proxy.clone(), tcp));
                 bound += 1;
             }
             // IPv6 may be turned off; IPv4 must work
-            (Err(e), _) | (_, Err(e)) if ip.is_ipv6() => debug!(%address, "not listening: {e}"),
-            (Err(e), _) | (_, Err(e)) => {
+            Err(e) if ip.is_ipv6() => debug!(%address, "not listening: {e}"),
+            Err(e) => {
                 return Err(e).with_context(|| format!("cannot listen on {address}"));
             }
         }
     }
     info!(child = %child.child_id, port, upstream = ?proxy.upstream, listeners = bound, "DNS proxy listening");
     Ok(())
+}
+
+/// Binds both sockets of one address. A program the agent starts (`nft`, at the same moment after a policy change)
+/// holds copies of the old sockets until its exec is done, so the port may be busy for a moment: tried for up to
+/// [`BIND_PATIENCE`].
+async fn bind(address: SocketAddr) -> std::io::Result<(UdpSocket, TcpListener)> {
+    let deadline = tokio::time::Instant::now() + BIND_PATIENCE;
+    loop {
+        let result = match UdpSocket::bind(address).await {
+            Ok(udp) => TcpListener::bind(address).await.map(|tcp| (udp, tcp)),
+            Err(e) => Err(e),
+        };
+        match result {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Only this task holds the socket (queries hand their answers back), so that it is free for the next start as

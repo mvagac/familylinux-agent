@@ -83,7 +83,11 @@ connect() { # address port → connected, rejected (fast) or timeout
     elif [ $? -eq 124 ]; then echo timeout; else echo rejected; fi
 }
 game_running() { pgrep -u "$TEST_USER" -f net.minecraft >/dev/null && echo running || echo closed; }
-start_game() { as_child bash -c "$GAME_CMD" >/dev/null 2>&1 & }
+# starts the fake game and waits until it runs (runuser takes a moment), so that a check after it sees this game
+start_game() {
+    as_child bash -c "$GAME_CMD" >/dev/null 2>&1 &
+    for _ in $(seq 30); do [ "$(game_running)" = running ] && break; sleep 0.1; done
+}
 # waits up to $1 seconds for the fake game to be closed; prints running or closed
 wait_closed() {
     for _ in $(seq $(($1 * 2))); do [ "$(game_running)" = closed ] && break; sleep 0.5; done
