@@ -8,4 +8,9 @@ fi
 
 #DEBHELPER#
 
+# the browsers' secure DNS back as it was (after the agent has stopped, so it does not write them again)
+if [ "$1" = remove ] && [ -x /usr/sbin/familylinux-agent ]; then
+    /usr/sbin/familylinux-agent --remove-browser-policies || true
+fi
+
 exit 0

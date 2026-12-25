@@ -27,6 +27,9 @@ pub struct AgentConfig {
     /// Refuse to start programs a child may not use now (fanotify, root only). Off: they are closed right after
     /// they start instead.
     pub exec_guard: bool,
+    /// Turn off the browsers' own secure DNS (Firefox and Chromium-based browsers, machine-wide) while the policy
+    /// has a child, so that their lookups go through the child's filter. Root only.
+    pub browser_policies: bool,
 }
 
 impl Default for AgentConfig {
@@ -39,6 +42,7 @@ impl Default for AgentConfig {
             log_level: "info".into(),
             dry_run: false,
             exec_guard: true,
+            browser_policies: true,
         }
     }
 }

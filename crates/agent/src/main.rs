@@ -3,6 +3,7 @@
 
 mod accounting;
 mod apps;
+mod browser_policies;
 mod dns;
 mod dnsmsg;
 mod enforcer;
@@ -68,6 +69,9 @@ struct Args {
     /// Development: print the nftables rules for the policy (nft JSON), then exit.
     #[arg(long)]
     print_ruleset: bool,
+    /// Take away the browser policies the agent wrote, then exit (the package's prerm; root).
+    #[arg(long)]
+    remove_browser_policies: bool,
 }
 
 #[tokio::main]
@@ -77,6 +81,14 @@ async fn main() -> anyhow::Result<ExitCode> {
         return Ok(notifier::helper_main().await);
     }
     let args = Args::parse();
+    if args.remove_browser_policies {
+        let removed = browser_policies::remove(std::path::Path::new("/"))
+            .context("cannot remove the browser policies")?;
+        for file in removed {
+            println!("removed the FamilyLinux policy from {}", file.display());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let (config, from_file) = AgentConfig::load_or_default(&args.config)?;
     init_logging(&config.log_level);
     if !from_file {
@@ -251,6 +263,10 @@ async fn run(state: Arc<AgentState>) -> anyhow::Result<()> {
     tasks.spawn(named(
         "tamper",
         tamper::run(state.clone(), shutdown.clone()),
+    ));
+    tasks.spawn(named(
+        "browser-policies",
+        browser_policies::run(state.clone(), shutdown.clone()),
     ));
     tasks.spawn(named(
         "exec-guard",
