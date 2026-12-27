@@ -18,19 +18,26 @@ Agent modules (`crates/agent/src`):
 
 | Module | Part | Status |
 |---|---|---|
-| `ipc` | local Unix socket for the CLI and PAM helper | ✅ status, report, policy get/set, grant, lock/logout, test-lock, login check, enroll, offline codes (redeem) |
+| `ipc` | local Unix socket for the CLI, the tray, the code window and PAM | ✅ status, report, policy get/set, grant, lock/logout, test-lock, message, learning, login check, enroll/unenroll, offline codes (redeem) |
 | `state` | shared state, shutdown signal | ✅ |
 | `sessions`, `logind` | logind over D-Bus: sessions, active/locked/idle, lock/terminate | ✅ spike done (`docs/spikes/logind.md`) |
 | `processes`, `proc_events`, `procfs`, `apps` | kernel process events, `/proc`, app identification | ✅ spike done (`docs/spikes/processes.md`) |
 | `input` | last keyboard/mouse/touch/gamepad activity (evdev) | ✅ spike done (`docs/spikes/input.md`) |
-| `notifier` | notifications on the child's session bus (a helper running as the child) | ✅ spike done (`docs/spikes/notifier.md`) |
-| `enforcer` | warnings, lock (relock, fallback to logout), grace → logout → kill leftovers, lock test | ✅ phase 1 |
+| `notifier` | notifications on the child's session bus (a helper running as the child), "Enter a code" | ✅ (`docs/spikes/notifier.md`) |
+| `screen_locker` | the desktop's own locker (Cinnamon, MATE, XFCE; `--lock-helper`) and checking a "locked" mark against it (`--lock-check`, `fake_lock`) | ✅ |
+| `enforcer` | warnings, lock (relock, fallback to logout), grace → logout → kill leftovers, lock test, closing apps | ✅ phase 1, 3 |
+| `exec_guard` | refusing to start a blocked app or one out of time (fanotify) | ✅ phase 3 |
 | `familylinux pam-check`, `login` (common) | PAM login check | ✅ spike done (`docs/spikes/pam.md`) |
 | `accounting` | screen time per child (session in use + recent input), balances, app time | ✅ phase 1 |
 | `store` | SQLite ledger: minutes, app time, grants, events, domain counts; 90 days | ✅ phase 1 |
 | `groups` | keeps the `familylinux-child` group in step with the policy (root) | ✅ phase 1 |
-| `network`, `dns`, `dnsmsg` | nftables rules per child, DNS proxy | ✅ spike done (`docs/spikes/network.md`) |
-| `uplink` | WebSocket to the server | phase 2 |
+| `network`, `dns`, `dnsmsg` | nftables rules per child, DNS proxy (public blocklists and bundles: later) | ✅ (`docs/spikes/network.md`) |
+| `learn` | whitelist learning | ✅ |
+| `browser_policies` | secure DNS off in Firefox and Chromium-based browsers | ✅ |
+| `tamper` | self-checks: killed, clock moved, PAM or nft rules removed | ✅ |
+| `reports` | the daily report (`familylinux report`, `report.day`) | ✅ |
+| `offline_code` | checking offline codes | ✅ |
+| `uplink` | WebSocket to the server: enrollment, hello, heartbeat, reports, commands, shared time, outbox | ✅ phase 2 |
 
 ## Development
 
@@ -102,12 +109,12 @@ The package installs `/usr/sbin/familylinux-agent`, `/usr/bin/familylinux`, `/et
 On another computer: `sudo apt install ./familylinux-agent_0.1.0-1_amd64.deb` (apt installs the dependencies).
 Tested in a Debian 13 container (install, PAM lines, fail-closed check, remove, purge).
 
-The package needs glibc ≥ 2.39 when built on Debian 13: Debian 13, Ubuntu 24.04+, Linux Mint 22+. For older
-systems build on the oldest one you support (glibc is backwards compatible), or a static musl build
-(`x86_64-unknown-linux-musl`) later.
+`deploy.sh --agent` builds it static with musl (`x86_64-unknown-linux-musl`), so the package runs on Debian 12+,
+Ubuntu 22.04+ and Linux Mint 21+. A plain `cargo deb` on Debian 13 needs glibc ≥ 2.39 (Debian 13, Ubuntu 24.04+,
+Linux Mint 22+).
 
 ## Rules
 
 - No `unsafe` (workspace lint). If a spike needs it (netlink, evdev), it goes behind a small, reviewed module.
 - Secrets (enrollment and offline codes, device secret) are never logged.
-- The agent accepts only the message types in `familylinux_common::protocol` (ADR-005).
+- The agent accepts only the commands `uplink.rs` knows (`command_request`; ADR-005) and never runs code from the server.
