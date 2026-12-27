@@ -1,7 +1,14 @@
 # FamilyLinux agent
 
 The native part of FamilyLinux. A root daemon on the child's computer that tracks sessions and apps,
-counts screen time and enforces the policy. Design: [`../docs/agent.md`](../docs/agent.md).
+counts screen time and enforces the policy. It works with the FamilyLinux website (https://familylinux.org) or on
+its own with the `familylinux` command.
+
+- [`docs/what-the-agent-does.md`](docs/what-the-agent-does.md): everything it changes, reads, keeps and sends
+- [`docs/agent.md`](docs/agent.md): the design (tracking, time accounting, enforcement, network, tamper resistance)
+- [`docs/protocol.md`](docs/protocol.md): the connection to the server
+- [`docs/cli.md`](docs/cli.md): the `familylinux` command
+- [`docs/spikes/`](docs/spikes/): the prototypes each part started from
 
 ## Layout
 
@@ -118,3 +125,7 @@ Linux Mint 22+).
 - No `unsafe` (workspace lint). If a spike needs it (netlink, evdev), it goes behind a small, reviewed module.
 - Secrets (enrollment and offline codes, device secret) are never logged.
 - The agent accepts only the commands `uplink.rs` knows (`command_request`; ADR-005) and never runs code from the server.
+
+## Licence
+
+GPL-3.0-or-later, see [LICENSE](LICENSE).

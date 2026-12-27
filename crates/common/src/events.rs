@@ -493,11 +493,11 @@ mod tests {
         assert_eq!(stop.args()["started"], "10:42");
         assert!(Tamper::PamMissing.args().is_empty());
         let fake = Tamper::FakeLock {
-            child: "Julko".into(),
+            child: "Anna".into(),
         };
         assert_eq!(
             (fake.kind(), fake.args()["child"].as_str()),
-            ("fake_lock", "Julko")
+            ("fake_lock", "Anna")
         );
     }
 
@@ -528,7 +528,7 @@ mod tests {
             Detail::Tamper(Tamper::PamMissing),
             Detail::Tamper(Tamper::NftMissing),
             Detail::Tamper(Tamper::FakeLock {
-                child: "Julko".into(),
+                child: "Anna".into(),
             }),
         ];
         for d in &all {
