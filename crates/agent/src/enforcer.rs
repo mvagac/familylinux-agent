@@ -14,12 +14,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::sessions::SessionKind;
 use familylinux_common::duration;
 use familylinux_common::events::{Detail, EventText};
 use familylinux_common::ipc::ChildAction;
 use familylinux_common::messages::Message;
 use familylinux_common::policy::{ChildPolicy, LimitAction};
-use familylinux_common::protocol::SessionKind;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, info, warn};
 use zbus::Connection;

@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use familylinux_common::protocol::SessionKind;
 use futures_util::{StreamExt, stream};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
@@ -109,6 +108,15 @@ pub fn diff(old: Option<&SessionSnapshot>, new: Option<&SessionSnapshot>) -> Vec
             events
         }
     }
+}
+
+/// logind's session type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    X11,
+    Wayland,
+    Tty,
+    Other,
 }
 
 pub fn parse_kind(kind: &str) -> SessionKind {

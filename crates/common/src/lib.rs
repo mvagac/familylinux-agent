@@ -1,5 +1,6 @@
 //! Types shared by the FamilyLinux agent and its CLI: configuration, the policy document,
-//! the agent ↔ server protocol (`docs/protocol.md`) and the local IPC protocol.
+//! daily reports and the local IPC protocol. The agent ↔ server messages are built in the
+//! agent's `uplink.rs` (`docs/protocol.md`).
 
 pub mod accounts;
 pub mod clock;
@@ -10,7 +11,6 @@ pub mod ipc;
 pub mod login;
 pub mod messages;
 pub mod policy;
-pub mod protocol;
 pub mod report;
 
 /// Version of the agent and the CLI (both are released together).
