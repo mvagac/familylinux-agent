@@ -1,6 +1,10 @@
 //! Signs that someone works around the agent (docs/agent.md, "Tamper resistance"): the agent killed while the
 //! system kept running, the clock moved, the login check or the firewall rules removed. Each is logged, shown in
 //! the children's day (`tamper` events) and sent to the server (`tamper`), which tells the parents.
+//!
+//! The clock's first synchronisation after boot is not a change: a computer whose hardware clock is off starts
+//! with the wrong time, and the time service (systemd-timesyncd, chrony, …) corrects it once the network is up.
+//! A jump while the clock had not been synchronised yet, after which it is, is only logged.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -72,6 +76,7 @@ pub async fn run(state: std::sync::Arc<AgentState>, mut shutdown: Shutdown) -> a
     }
     let root = procfs::own_uid() == Some(0);
     let mut clock = ClockWatch::new();
+    let mut synced_before = clock_synchronized().await == Some(true);
     let mut tick = tokio::time::interval(CHECK_EVERY);
     loop {
         tokio::select! {
@@ -79,12 +84,25 @@ pub async fn run(state: std::sync::Arc<AgentState>, mut shutdown: Shutdown) -> a
             _ = tick.tick() => {}
         }
         if let Some(seconds) = clock.jump() {
-            report(
-                &state,
-                Tamper::ClockJump {
-                    minutes: seconds / 60,
-                },
-            );
+            let synced_now = if synced_before {
+                None
+            } else {
+                clock_synchronized().await
+            };
+            if is_first_sync(synced_before, synced_now) {
+                info!(
+                    minutes = seconds / 60,
+                    "the clock was set by its time service for the first time since boot"
+                );
+            } else {
+                report(
+                    &state,
+                    Tamper::ClockJump {
+                        minutes: seconds / 60,
+                    },
+                );
+            }
+            synced_before = synced_before || synced_now == Some(true);
         }
         if root && pam_check_missing(Path::new(PAM_PROFILE), Path::new(PAM_ACCOUNT)) {
             report(&state, Tamper::PamMissing);
@@ -152,6 +170,46 @@ fn jump_between((wall_a, boot_a): (i64, i64), (wall_b, boot_b): (i64, i64)) -> O
     (difference.abs() > CLOCK_TOLERANCE_SECONDS).then_some(difference)
 }
 
+/// A clock jump is the first synchronisation since boot when the clock had not been synchronised before it and
+/// is now. Unknown (no timedated) counts as not synchronised: the jump is reported.
+fn is_first_sync(synced_before: bool, synced_now: Option<bool>) -> bool {
+    !synced_before && synced_now == Some(true)
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.timedate1",
+    default_service = "org.freedesktop.timedate1",
+    default_path = "/org/freedesktop/timedate1"
+)]
+trait Timedate {
+    /// The kernel's flag that a time service has synchronised the clock (whichever service it is).
+    #[zbus(property, name = "NTPSynchronized")]
+    fn ntp_synchronized(&self) -> zbus::Result<bool>;
+}
+
+/// Whether the system clock is synchronised, from systemd-timedated (started on demand); `None` if it cannot
+/// be asked.
+async fn clock_synchronized() -> Option<bool> {
+    let ask = async {
+        let connection = zbus::Connection::system().await?;
+        TimedateProxy::new(&connection)
+            .await?
+            .ntp_synchronized()
+            .await
+    };
+    match tokio::time::timeout(Duration::from_secs(5), ask).await {
+        Ok(Ok(synced)) => Some(synced),
+        Ok(Err(e)) => {
+            warn!("cannot ask whether the clock is synchronised: {e}");
+            None
+        }
+        Err(_) => {
+            warn!("cannot ask whether the clock is synchronised: no answer");
+            None
+        }
+    }
+}
+
 /// (wall clock, time since boot) in seconds.
 fn read_clocks() -> Option<(i64, i64)> {
     let wall = std::time::SystemTime::now()
@@ -207,6 +265,17 @@ mod tests {
         let back = Tamper::ClockJump { minutes: -300 / 60 };
         assert_eq!(back.args()["minutes"], "-5");
         assert!(read_clocks().is_some());
+    }
+
+    #[test]
+    fn the_first_synchronisation_after_boot_is_not_a_change() {
+        // the hardware clock was off; the time service corrected it
+        assert!(is_first_sync(false, Some(true)));
+        // no time service, or it has not synchronised: someone set the clock
+        assert!(!is_first_sync(false, Some(false)));
+        assert!(!is_first_sync(false, None));
+        // synchronised before: any later jump is reported
+        assert!(!is_first_sync(true, Some(true)));
     }
 
     #[test]
