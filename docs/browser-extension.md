@@ -1,6 +1,6 @@
 # Browser extension
 
-Status: **packaged, not yet tested from the package** (2026-12-29). The code is in `browser/` (the extension, the
+Status: **packaged; Chrome tested from the package, Firefox waits for Mozilla's signature** (2026-12-29). The code is in `browser/` (the extension, the
 native messaging host and the build and signing scripts), `crates/cli/src/browser_host.rs`,
 `crates/agent/src/browser.rs` and `crates/agent/src/browser_policies.rs`. Time per site is not counted yet.
 
@@ -128,13 +128,17 @@ builds `target/dev/familylinux-browser.xpi`; `dev/browser-dev.sh --remove` remov
 
 ## To test from the package (on a test computer, as root)
 
-- [ ] Chrome on Linux installs an extension from outside its store by `ExtensionInstallForcelist` (from
-  familylinux.org), and the `.crx` that `build.py` writes is accepted (chrome://extensions, chrome://policy)
+- [x] Chrome on Linux installs an extension from outside its store by `ExtensionInstallForcelist` (from
+  familylinux.org), and the `.crx` that `build.py` writes is accepted (2026-12-29, the son's computer: the
+  package installed with `apt install --reinstall`, the extension shown as installed by the administrator, a
+  site blocked on the website while its tab was open → the tab got the "blocked" page)
 - [ ] Chrome: incognito is gone (menu and Ctrl+Shift+N); Chromium, Brave, Vivaldi, Edge read their
   `native-messaging-hosts/` beside the policies (Brave and Vivaldi are not sure)
 - [ ] Firefox installs the signed `.xpi` from the `file://` address, also into a running Firefox or only at its next
   start; it runs in private windows; a new version in the package is installed
 - [ ] `apt remove`: do Firefox and Chrome uninstall the extension when the policy no longer names it?
+- Checking that the host runs: `pgrep -af browser-host` (the process is `familylinux browser-host`, one per browser
+  profile, as the browser's user)
 - [ ] Mozilla's signing accepts the manifest (the `key` and `service_worker` fields are for Chrome)
 
 ## Open questions
