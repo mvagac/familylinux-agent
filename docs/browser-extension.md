@@ -146,7 +146,9 @@ builds `target/dev/familylinux-browser.xpi`; `dev/browser-dev.sh --remove` remov
 - [ ] `apt remove`: do Firefox and Chrome uninstall the extension when the policy no longer names it?
 - Checking that the host runs: `pgrep -af browser-host` (the process is `familylinux browser-host`, one per browser
   profile, as the browser's user)
-- [ ] Mozilla's signing accepts the manifest (the `key` and `service_worker` fields are for Chrome)
+- [ ] Mozilla's signing accepts the manifest (the `key` and `service_worker` fields are for Chrome). `web-ext lint`
+  (2026-12-29): no errors; web-ext 8.3.0 could no longer upload ("Unsupported file type"), 10.10.0 is used. Firefox
+  140 or newer (ESR 140: `data_collection_permissions`)
 
 ## Open questions
 

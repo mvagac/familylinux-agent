@@ -17,7 +17,10 @@ if [ -e "signed/familylinux-$version.xpi" ]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-npx --yes web-ext@8.3.0 sign --channel=unlisted --source-dir=extension --artifacts-dir="$work" \
+# Mozilla's checks first, without uploading (errors stop here; the warnings about service_worker, a Chrome key,
+# and Firefox for Android are expected)
+npx --yes web-ext@10.10.0 lint --source-dir=extension
+npx --yes web-ext@10.10.0 sign --channel=unlisted --source-dir=extension --artifacts-dir="$work" \
 	--api-key="$AMO_JWT_ISSUER" --api-secret="$AMO_JWT_SECRET"
 mkdir -p signed
 mv "$work"/*.xpi "signed/familylinux-$version.xpi"
