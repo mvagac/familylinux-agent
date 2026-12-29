@@ -62,6 +62,10 @@ assets = [
     # the tray icon, started at login (familylinux tray; it ends for accounts that are not a child's)
     ["../../packaging/familylinux-tray.desktop", "etc/xdg/autostart/familylinux-tray.desktop", "644"],
     ["../../packaging/familylinux.svg", "usr/share/icons/hicolor/scalable/apps/familylinux.svg", "644"],
+    # the browser extension (docs/browser-extension.md): its native messaging host, and the Firefox extension built
+    # by browser/build.py (signed by Mozilla); the agent's browser policies install it
+    ["../../browser/host/browser-host", "usr/lib/familylinux/browser-host", "755"],
+    ["../../target/browser/familylinux-*.xpi", "usr/share/familylinux/browser/", "644"],
 ]
 
 # the unit packaging/familylinux-agent.service: enabled and started on install, restarted after an upgrade

@@ -1,8 +1,8 @@
 # Browser extension
 
-Status: **design and spike** (2026-12-29). The spike's code is in `browser/` (the extension and the native
-messaging host manifests), `crates/cli/src/browser_host.rs` and `crates/agent/src/browser.rs`. Nothing of it is in
-the package yet.
+Status: **packaged, not yet tested from the package** (2026-12-29). The code is in `browser/` (the extension, the
+native messaging host and the build and signing scripts), `crates/cli/src/browser_host.rs`,
+`crates/agent/src/browser.rs` and `crates/agent/src/browser_policies.rs`. Time per site is not counted yet.
 
 ## The problem
 
@@ -50,25 +50,37 @@ Native messaging host locations (system-wide, from the package): Firefox `/usr/l
 Chrome `/etc/opt/chrome/native-messaging-hosts/`, Chromium `/etc/chromium/native-messaging-hosts/`, and the same
 for Brave, Vivaldi and Edge.
 
-## Installing it
+## Installing it (packaged 2026-12-29)
 
-The agent already writes browser policies (`browser_policies.rs`: secure DNS off). The same files can force-install
-the extension:
+The package and the agent's browser policies (`browser_policies.rs`, next to secure DNS off) install it. With
+`browser_extension = false` in agent.toml, or without the host in the package, only secure DNS is turned off.
 
-- **Firefox:** `ExtensionSettings` in `/etc/firefox/policies/policies.json`:
-  `"browser@familylinux.org": {"installation_mode": "force_installed", "install_url": "file:///usr/share/familylinux/browser/familylinux.xpi", "private_browsing": true}`.
-  Firefox installs only extensions **signed by Mozilla** (unlisted signing on addons.mozilla.org: automatic, not
-  public in their store). `private_browsing` also runs it in private windows.
-- **Chrome family:** `ExtensionInstallForcelist` in `policies/managed/familylinux.json`:
-  `"<id>;https://familylinux.org/browser/updates.xml"`, the `.crx` signed with our key. On Linux, Chrome allows
-  extensions from outside its store by policy (to check in the next step). Incognito windows do not run
-  extensions, so the agent turns incognito off (`IncognitoModeAvailability: 1`, decided 2026-12-29). It is
-  machine-wide: the parents' Chrome on that computer has no incognito windows either, which the website and the
-  agent's page must say.
+| Part | Where | From |
+|---|---|---|
+| Native messaging host | `/usr/lib/familylinux/browser-host` → `familylinux browser-host` | package |
+| Firefox extension | `/usr/share/familylinux/browser/familylinux-<version>.xpi`, signed by Mozilla | package (`browser/build.py`) |
+| Host manifest `org.familylinux.browser.json` | `/usr/lib/mozilla/native-messaging-hosts/`, and `native-messaging-hosts/` beside each Chromium browser's policies (`/etc/opt/chrome`, `/etc/chromium`, `/etc/chromium-browser`, `/etc/vivaldi`, `/etc/brave`, `/etc/opt/edge`) | agent, while there is a child |
+| Firefox policy | `ExtensionSettings` → `"browser@familylinux.org": {"installation_mode": "force_installed", "install_url": "file:///usr/share/familylinux/browser/familylinux-<version>.xpi", "private_browsing": true}`, merged into `policies.json` | agent |
+| Chromium policy | `ExtensionInstallForcelist: ["<id>;https://familylinux.org/download/browser/updates.xml"]`, `IncognitoModeAvailability: 1` in our `familylinux.json` | agent |
+| Chrome extension | `https://familylinux.org/download/browser/familylinux-<version>.crx` and `updates.xml` | `deploy.sh --agent` |
 
-Both policies are machine-wide, like the secure-DNS policy: the parents' browsers get the extension too. It costs
-them nothing (their reports are answered empty and not kept), but it is visible, so it must be said on the
-website and in the agent's page.
+- **The `.xpi`'s name has the version:** Firefox installs a forced extension again only when `install_url`
+  changes, so a new version in the package is a new address. The agent takes the version (and the Chrome id, from
+  the public key) from `browser/extension/manifest.json` at build time.
+- **Firefox installs only extensions signed by Mozilla:** `browser/sign-firefox.sh` (an API key of
+  addons.mozilla.org; "unlisted": signed at once, not in their store) puts the signed copy in `browser/signed/`,
+  committed; `build.py` takes it from there and warns when there is none. Each version is signed once.
+- **Chrome** fetches the `.crx` from the update URL and checks it every few hours (new versions come by
+  themselves). The `.crx` is signed with the key that fixes the extension's id, kept outside the repository
+  (`~/.config/familylinux/chrome-extension-key.pem` on the machine that deploys).
+- **Incognito off** (decided 2026-12-29): incognito windows do not run extensions. It is machine-wide: the parents'
+  Chrome on that computer has no incognito windows either; the website and `what-the-agent-does.md` say it.
+- Both policies are machine-wide, like the secure-DNS policy: the parents' browsers get the extension too. It
+  costs them nothing (their reports are answered empty and not kept), but it is visible.
+
+A release with a changed extension: raise `version` in `manifest.json`, `browser/sign-firefox.sh`, commit
+`browser/signed/familylinux-<version>.xpi`, then `deploy/deploy.sh --agent` (it builds the `.crx` and
+`updates.xml`, puts them in `/download/browser/`, and the `.xpi` in the package).
 
 ## Time per site
 
@@ -113,10 +125,21 @@ developer's uid as a child and `example.com` blocked:
 Try it: `dev/browser-dev.sh` installs the host for your own user (pointing at the development agent's socket) and
 builds `target/dev/familylinux-browser.xpi`; `dev/browser-dev.sh --remove` removes it.
 
+## To test from the package (on a test computer, as root)
+
+- [ ] Chrome on Linux installs an extension from outside its store by `ExtensionInstallForcelist` (from
+  familylinux.org), and the `.crx` that `build.py` writes is accepted (chrome://extensions, chrome://policy)
+- [ ] Chrome: incognito is gone (menu and Ctrl+Shift+N); Chromium, Brave, Vivaldi, Edge read their
+  `native-messaging-hosts/` beside the policies (Brave and Vivaldi are not sure)
+- [ ] Firefox installs the signed `.xpi` from the `file://` address, also into a running Firefox or only at its next
+  start; it runs in private windows; a new version in the package is installed
+- [ ] `apt remove`: do Firefox and Chrome uninstall the extension when the policy no longer names it?
+- [ ] Mozilla's signing accepts the manifest (the `key` and `service_worker` fields are for Chrome)
+
 ## Open questions
 
-- The Chrome key: the private key decides the extension's id forever. It is kept outside the repository; the
-  spike's key can still be replaced before the first release.
+- The Chrome key: the private key decides the extension's id forever. It is kept outside the repository and must
+  be backed up; it can still be replaced before the first release.
 - Is `browsingActivity` the right `data_collection_permissions` for Mozilla (the names go to the program on the
   computer and, when enrolled, to the family's account)?
 - The blocked page in the child's language (the policy's locale, sent in the answer).

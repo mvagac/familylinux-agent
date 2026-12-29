@@ -17,7 +17,7 @@ its own with the `familylinux` command.
 crates/common   familylinux-common: config, policy document, agent ↔ server protocol, local IPC types
 crates/agent    familylinux-agent: the daemon (one module per part, see src/main.rs)
 crates/cli      familylinux: CLI for everyone (status, report) and root (init, child, time, window, grant, …)
-browser/        the browser extension (extension/) and its native messaging host manifests (host/), spike
+browser/        the browser extension (extension/), its native messaging host (host/), build.py and sign-firefox.sh
 examples/       policy.json: example policy, also used by the tests
 packaging/      systemd unit and default config for the .deb
 dev/            configuration for running from the source tree without root, root test scripts
@@ -42,8 +42,8 @@ Agent modules (`crates/agent/src`):
 | `groups` | keeps the `familylinux-child` group in step with the policy (root) | ✅ phase 1 |
 | `network`, `dns`, `dnsmsg` | nftables rules per child, DNS proxy (public blocklists and bundles: later) | ✅ (`docs/spikes/network.md`) |
 | `learn` | whitelist learning | ✅ |
-| `browser_policies` | secure DNS off in Firefox and Chromium-based browsers | ✅ |
-| `browser`, `familylinux browser-host` | the browser extension's reports: the site in front, the open tabs a rule blocks now (`browser/`) | 🧪 spike (`docs/browser-extension.md`) |
+| `browser_policies` | secure DNS off in Firefox and Chromium-based browsers; the extension force-installed, Chrome's incognito off | ✅ (the extension: to test) |
+| `browser`, `familylinux browser-host` | the browser extension's reports: the site in front, the open tabs a rule blocks now (`browser/`) | 🧪 packaged, to test (`docs/browser-extension.md`) |
 | `tamper` | self-checks: killed, clock moved, PAM or nft rules removed | ✅ |
 | `reports` | the daily report (`familylinux report`, `report.day`) | ✅ |
 | `offline_code` | checking offline codes | ✅ |
@@ -96,6 +96,7 @@ Log level: `log_level` in the config, or `RUST_LOG=familylinux_agent=trace`.
 ```sh
 cargo install cargo-deb          # once
 rustup target add x86_64-unknown-linux-musl; sudo apt install musl-tools   # once
+browser/build.py                 # the browser extension: target/browser/ (docs/browser-extension.md)
 cargo build --release --workspace --target x86_64-unknown-linux-musl
 cargo deb -p familylinux-agent --no-build --target x86_64-unknown-linux-musl
 # → target/x86_64-unknown-linux-musl/debian/familylinux-agent_<version>-1_amd64.deb

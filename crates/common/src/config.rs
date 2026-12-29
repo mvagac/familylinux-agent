@@ -30,6 +30,9 @@ pub struct AgentConfig {
     /// Turn off the browsers' own secure DNS (Firefox and Chromium-based browsers, machine-wide) while the policy
     /// has a child, so that their lookups go through the child's filter. Root only.
     pub browser_policies: bool,
+    /// With `browser_policies`: also force-install the FamilyLinux browser extension (rules for tabs that are already
+    /// open, time per site) and turn off Chrome's incognito windows, where extensions do not run. Root only.
+    pub browser_extension: bool,
 }
 
 impl Default for AgentConfig {
@@ -43,6 +46,7 @@ impl Default for AgentConfig {
             dry_run: false,
             exec_guard: true,
             browser_policies: true,
+            browser_extension: true,
         }
     }
 }

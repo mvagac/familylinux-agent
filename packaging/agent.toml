@@ -21,3 +21,10 @@
 # Chromium, Vivaldi, Brave and Edge (a familylinux.json in their policies/managed). Machine-wide: the parents'
 # browsers use the system DNS too. Off: the policies are taken away.
 #browser_policies = true
+
+# With browser_policies: also install the FamilyLinux extension in Firefox (in private windows too) and in the
+# Chromium-based browsers, so that the rules reach tabs that are already open and the time per website is known.
+# Only website names go to the agent, never addresses or page content. Incognito windows of the Chromium-based
+# browsers are turned off: extensions do not run there. Machine-wide, the parents' browsers too (their reports are
+# not kept). Off: the extension is taken away and incognito comes back.
+#browser_extension = true

@@ -94,7 +94,7 @@ async fn main() -> anyhow::Result<ExitCode> {
         let removed = browser_policies::remove(std::path::Path::new("/"))
             .context("cannot remove the browser policies")?;
         for file in removed {
-            println!("removed the FamilyLinux policy from {}", file.display());
+            println!("removed FamilyLinux browser settings: {}", file.display());
         }
         return Ok(ExitCode::SUCCESS);
     }
