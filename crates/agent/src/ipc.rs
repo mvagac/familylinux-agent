@@ -86,7 +86,11 @@ fn bind(path: &Path) -> anyhow::Result<UnixListener> {
 }
 
 async fn serve(state: Arc<AgentState>, stream: UnixStream) {
-    let caller_uid = stream.peer_cred().ok().map(|c| c.uid());
+    let peer = stream.peer_cred().ok();
+    let caller_uid = peer.map(|c| c.uid());
+    let caller_pid = peer
+        .and_then(|c| c.pid())
+        .and_then(|p| u32::try_from(p).ok());
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader.take(MAX_REQUEST as u64)).lines();
     loop {
@@ -105,6 +109,10 @@ async fn serve(state: Arc<AgentState>, stream: UnixStream) {
             }
         } else {
             match serde_json::from_str::<IpcRequest>(&line) {
+                // the browser host: also which process asks, to know the browser
+                Ok(IpcRequest::Browser { active, open }) => {
+                    crate::browser::answer(&state, caller_uid, caller_pid, active, open)
+                }
                 Ok(request) => respond(&state, caller_uid, request).await,
                 Err(e) => IpcResponse::Error {
                     message: format!("invalid request: {e}"),
@@ -185,7 +193,7 @@ async fn respond_as(
         },
         IpcRequest::LoginCheck { user, service } => login_check(state, &user, &service),
         IpcRequest::Browser { active, open } => {
-            crate::browser::answer(state, caller_uid, active, open)
+            crate::browser::answer(state, caller_uid, None, active, open)
         }
         _ if !root => error("this needs root: run it with sudo"),
         IpcRequest::Enroll { code, server } => {

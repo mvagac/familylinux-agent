@@ -10,6 +10,8 @@ use crate::state::AgentState;
 const MAX_DOMAINS: usize = 100;
 const MAX_EVENTS: usize = 200;
 const MAX_APPS: usize = 100;
+/// Most websites per browser sent to the server.
+const MAX_SITES: usize = 30;
 
 /// A child's day from the local store, with the limits of today's policy.
 pub fn daily(
@@ -39,6 +41,9 @@ pub fn daily(
 pub fn for_server(mut report: DailyReport) -> DailyReport {
     report.domains.truncate(MAX_DOMAINS);
     report.apps.truncate(MAX_APPS);
+    for app in &mut report.apps {
+        app.sites.truncate(MAX_SITES);
+    }
     if report.events.len() > MAX_EVENTS {
         report.events.drain(..report.events.len() - MAX_EVENTS);
     }

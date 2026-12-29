@@ -14,7 +14,7 @@ use chrono::{Local, NaiveDate};
 use familylinux_common::clock;
 use familylinux_common::events::EventText;
 use familylinux_common::report::{
-    AppLimitUsage, AppUsage, DailyReport, DomainUsage, EventEntry, Period,
+    AppLimitUsage, AppUsage, DailyReport, DomainUsage, EventEntry, Period, SiteUsage,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::mpsc;
@@ -50,8 +50,11 @@ CREATE TABLE IF NOT EXISTS dns_day (
 CREATE TABLE IF NOT EXISTS rule_day (
     child_id TEXT NOT NULL, day TEXT NOT NULL, rule TEXT NOT NULL, ms INTEGER NOT NULL,
     PRIMARY KEY (child_id, day, rule));
+CREATE TABLE IF NOT EXISTS site_day (
+    child_id TEXT NOT NULL, day TEXT NOT NULL, app_id TEXT NOT NULL, site TEXT NOT NULL, ms INTEGER NOT NULL,
+    PRIMARY KEY (child_id, day, app_id, site));
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 ";
 
 pub struct Store {
@@ -67,11 +70,16 @@ pub struct UsageBatch {
     pub apps: HashMap<(String, String, String), (String, String, u64)>,
     /// (child, day, app rule) → milliseconds counted against the rule's daily time.
     pub rules: HashMap<(String, String, String), u64>,
+    /// (child, day, browser app id, site) → milliseconds the site was in front (`crate::browser`).
+    pub sites: HashMap<(String, String, String, String), u64>,
 }
 
 impl UsageBatch {
     pub fn is_empty(&self) -> bool {
-        self.minutes.is_empty() && self.apps.is_empty() && self.rules.is_empty()
+        self.minutes.is_empty()
+            && self.apps.is_empty()
+            && self.rules.is_empty()
+            && self.sites.is_empty()
     }
 }
 
@@ -147,6 +155,13 @@ impl Store {
                  ON CONFLICT (child_id, day, app_id) DO UPDATE SET ms = ms + excluded.ms,
                     name = excluded.name, category = excluded.category",
                 params![child, day, app, name, category, *ms as i64],
+            )?;
+        }
+        for ((child, day, app, site), ms) in &batch.sites {
+            tx.execute(
+                "INSERT INTO site_day (child_id, day, app_id, site, ms) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (child_id, day, app_id, site) DO UPDATE SET ms = ms + excluded.ms",
+                params![child, day, app, site, *ms as i64],
             )?;
         }
         for ((child, day, rule), ms) in &batch.rules {
@@ -286,14 +301,38 @@ impl Store {
                 minutes.push(minute);
             }
         }
+        let mut sites: HashMap<String, Vec<SiteUsage>> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT app_id, site, ms FROM site_day WHERE child_id = ?1 AND day = ?2 ORDER BY ms DESC, site",
+            )?;
+            let rows = stmt.query_map(params![child, day], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    (row.get::<_, i64>(2)?.max(0) as u64) / 1000,
+                ))
+            })?;
+            for row in rows {
+                let (app, site, seconds) = row?;
+                if seconds > 0 {
+                    sites
+                        .entry(app)
+                        .or_default()
+                        .push(SiteUsage { site, seconds });
+                }
+            }
+        }
         let apps = {
             let mut stmt = conn.prepare(
                 "SELECT app_id, name, category, ms FROM app_day WHERE child_id = ?1 AND day = ?2
                  ORDER BY ms DESC, name",
             )?;
             stmt.query_map(params![child, day], |row| {
+                let id: String = row.get(0)?;
                 Ok(AppUsage {
-                    id: row.get(0)?,
+                    sites: sites.remove(&id).unwrap_or_default(),
+                    id,
                     name: row.get(1)?,
                     category: row.get(2)?,
                     seconds: (row.get::<_, i64>(3)?.max(0) as u64) / 1000,
@@ -373,6 +412,7 @@ impl Store {
         for table in [
             "usage_minute",
             "app_day",
+            "site_day",
             "rule_day",
             "grant_log",
             "event_log",
@@ -504,6 +544,59 @@ mod tests {
         // opening again changes nothing
         let conn = store.conn.into_inner().expect("conn");
         Store::prepare(conn).expect("second open");
+    }
+
+    #[test]
+    fn sites_are_listed_under_their_browser() {
+        let store = Store::in_memory();
+        let day = "2026-12-29".to_string();
+        let mut batch = UsageBatch::default();
+        batch.apps.insert(
+            ("c1".into(), day.clone(), "desktop:firefox".into()),
+            ("Firefox".into(), "browser".into(), 600_000),
+        );
+        batch.apps.insert(
+            ("c1".into(), day.clone(), "minecraft".into()),
+            ("Minecraft".into(), "game".into(), 60_000),
+        );
+        for (site, ms) in [
+            ("youtube.com", 400_000),
+            ("wikipedia.org", 150_000),
+            ("a.org", 400),
+        ] {
+            batch.sites.insert(
+                (
+                    "c1".into(),
+                    day.clone(),
+                    "desktop:firefox".into(),
+                    site.into(),
+                ),
+                ms,
+            );
+        }
+        store.add_usage(&batch).expect("saved");
+        let report = store.report("c1", &day).expect("report");
+        let firefox = &report.apps[0];
+        assert_eq!(firefox.id, "desktop:firefox");
+        // longest first; under a second is left out
+        assert_eq!(
+            firefox.sites,
+            vec![
+                SiteUsage {
+                    site: "youtube.com".into(),
+                    seconds: 400
+                },
+                SiteUsage {
+                    site: "wikipedia.org".into(),
+                    seconds: 150
+                },
+            ]
+        );
+        assert!(report.apps[1].sites.is_empty());
+        // and not in the JSON for other apps
+        let json = serde_json::to_value(&report.apps[1]).expect("json");
+        assert!(json.get("sites").is_none());
+        assert_eq!(store.prune("2026-12-30").expect("pruned"), 5);
     }
 
     #[test]

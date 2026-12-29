@@ -87,12 +87,13 @@ system's DNS settings or the bootloader. `familylinux child add` warns when a ch
 | The wall clock vs. the time since boot; systemd-timedated over D-Bus (at start and after a jump, until synchronised) | clock changes; whether the clock is synchronised, so that the time service correcting a wrong hardware clock after boot is not reported |
 | `/etc/pam.d/common-account`, its own nft table, its own `running` marker | tamper checks |
 | `/etc/passwd` (via the system) | account names and uids |
-| The browser extension, through `familylinux browser-host` (started by the browser as the user) on the local socket | the host name of the tab in front and of every open tab of a child's browser, every 15 s and on a change; the agent answers which of them the child's rules block now. Only host names, never URLs, titles or page content. Kept only in memory for now (which site is in front, since when); a parent's browser is answered with nothing and nothing is kept |
+| The browser extension, through `familylinux browser-host` (started by the browser as the user) on the local socket | the host name of the tab in front and of every open tab of a child's browser, every 15 s and on a change; the agent answers which of them the child's rules block now. Only host names, never URLs, titles or page content. The site in front counts for its browser (found from the host's parent process) while screen time counts; a parent's browser is answered with nothing and nothing is kept |
 | The notification server's environment (`/proc/<pid>/environ`, as the child) | only the display variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, the session bus, the desktop's name), to open the code window on the child's screen |
 
 ## What it keeps (`/var/lib/familylinux/agent.db`, 90 days)
 
-Per child and day: screen time (per minute), app time, granted time, enforcement and tamper events, and how often
+Per child and day: screen time (per minute), app time, the time each website was the tab in front of each browser
+(the browser extension; the site's name only, subdomains joined), granted time, enforcement and tamper events, and how often
 each domain name was looked up (names only: no full addresses, no page content). Redeemed offline codes, the
 time each child used today on the other computers (from the server), and events waiting to be sent.
 
@@ -106,7 +107,7 @@ computer's secret:
 - **Every 30 s, and 1.5 s after a command or new rules (heartbeat):** per child whether logged in, time used here and on the other computers, left and
   the limit, out of time, internet on, and whitelist learning progress.
 - **Daily reports** (today and yesterday when changed, at most every 5 min; the last 7 days after connecting): per
-  child and day screen time, sessions, apps with their time, app limits, the top 100 domain names, the last 200
+  child and day screen time, sessions, apps with their time (a browser with its 30 longest websites), app limits, the top 100 domain names, the last 200
   events.
 - **Tamper reports:** `fake_lock` (a child's session marked locked while its screen locker was not active; the
   child's name), `unclean_stop` (the agent was killed while the computer kept running), `clock_jump`,

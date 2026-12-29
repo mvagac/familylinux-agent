@@ -83,18 +83,25 @@ A release with a changed extension: raise `version` in `manifest.json`, `browser
 `browser/signed/familylinux-<version>.xpi`, then `deploy/deploy.sh --agent` (it builds the `.crx` and
 `updates.xml`, puts them in `/download/browser/`, and the `.xpi` in the package).
 
-## Time per site
+## Time per site (built 2026-12-29)
 
-The spike keeps only the site in front and since when (in memory, `browser::Fronts`). Next:
-
-- The agent counts a second for the site in front only when the child's session is active and the agent's own
-  input tracker does not see them idle (the same rules as screen time), and only while the browser app runs.
-- The daily report gets the time per site and the browser it was in; the lookups stay for the sites without the
-  extension.
-- **On the website** (decided 2026-12-29): the sites are a sublist under their browser in the child's app list
-  (Firefox 1 h 20 min → youtube.com 50 min, wikipedia.org 20 min, …), not a separate list.
+- **Which browser:** the browser starts the host, so the agent looks up the host's process (SO_PEERCRED) and its
+  parents in the child's running apps; that app (`desktop:firefox-esr`, `desktop:com.google.Chrome`, …) is the one
+  in the report's app list. If none is found, the child's only running browser; otherwise the site is not counted.
+- **What counts:** the site in front (`youtube.com`: subdomains joined like the DNS report, `store::site_of`) of
+  the browser that reported last, a report at most 40 s old (the extension reports every 15 s), and only while the
+  child's screen time counts and that browser runs. The extension itself sends no site while the browser is not in
+  focus or the child has been idle for 60 s.
+- **Kept** in `site_day` (child, day, browser, site, ms; 90 days like the rest), **reported** as `sites` under the
+  browser in `apps` (`familylinux report`; to the server the 30 longest per browser). The website adds up the same
+  browser's sites over the computers and the week, and shows them under the browser in the app list (the first 5,
+  then "Show all").
 - Later: a daily time limit per site or category ("youtube.com 1 h"), enforced by the same answer (the site is
   "blocked" when its time is up).
+
+Tested 2026-12-29: the development agent with headless Firefox started in its own app scope (as a desktop starts
+it): `wikipedia.org` counted under "Firefox ESR"; started from a terminal, a browser is part of the terminal's app
+and its sites are counted there.
 
 ## Without the extension
 

@@ -41,6 +41,18 @@ pub struct AppUsage {
     pub name: String,
     pub category: String,
     pub seconds: u64,
+    /// A browser's websites by time in front, longest first (from the browser extension; empty for other apps and
+    /// for browsers without it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<SiteUsage>,
+}
+
+/// Time a website was the tab in front of a browser (`youtube.com`, subdomains joined), while screen time counted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteUsage {
+    pub site: String,
+    pub seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

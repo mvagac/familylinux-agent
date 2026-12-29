@@ -320,6 +320,21 @@ impl Accountant {
                         .or_insert_with(|| (app.name.clone(), app.category.clone(), 0));
                     entry.2 += ms;
                 }
+                // the site in front of the child's browser (the browser extension), under that browser
+                if let Some(front) = state.browser.current(&child.child_id, now) {
+                    if child_apps.iter().any(|a| a.id == front.app_id) {
+                        *self
+                            .batch
+                            .sites
+                            .entry((
+                                child.child_id.clone(),
+                                day.clone(),
+                                front.app_id,
+                                front.site,
+                            ))
+                            .or_default() += ms;
+                    }
+                }
                 for rule in &child.apps {
                     if rule.daily_quota.is_some()
                         && child_apps

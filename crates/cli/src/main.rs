@@ -1312,6 +1312,10 @@ fn print_day(r: &DailyReport) {
                 a.category,
                 duration::format(a.seconds)
             );
+            // a browser's websites (the browser extension)
+            for s in &a.sites {
+                out!("      {:<42} {:>10}", s.site, duration::format(s.seconds));
+            }
         }
     }
     let visited: Vec<_> = r
