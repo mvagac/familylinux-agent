@@ -170,7 +170,9 @@ allowed. `exec_guard = false` in agent.toml turns it off.
   state directory tells at the next start that the agent was killed while the system kept running (`unclean_stop`;
   a reboot or power cut does not count). Reports go to the server, the log and the children's day (`tamper` events).
   The browser policies are written again within a minute if they go missing. A child's session marked locked while
-  its screen is not (`fake_lock`): see §4.
+  its screen is not (`fake_lock`): see §4. A child's browser that has run for 2 minutes without a report from the
+  browser extension (`browser_unwatched`: the extension missing or broken, or a Flatpak browser or one unpacked into
+  the home folder, which the policies do not reach; docs/browser-extension.md).
 - Grub and BIOS passwords plus disk encryption are recommended in the setup guide (out of scope for the code).
 
 ## 7. Local store (SQLite, `/var/lib/familylinux/agent.db`)

@@ -109,7 +109,9 @@ computer's secret:
 - **Daily reports** (today and yesterday when changed, at most every 5 min; the last 7 days after connecting): per
   child and day screen time, sessions, apps with their time (a browser with its 30 longest websites), app limits, the top 100 domain names, the last 200
   events.
-- **Tamper reports:** `fake_lock` (a child's session marked locked while its screen locker was not active; the
+- **Tamper reports:** `browser_unwatched` (a child's browser has run for 2 minutes without a report from the
+  browser extension; the child's and the browser's names; only when the agent writes the browser policies and the
+  extension is in the package), `fake_lock` (a child's session marked locked while its screen locker was not active; the
   child's name), `unclean_stop` (the agent was killed while the computer kept running), `clock_jump`,
   `pam_missing` (the login check is gone from the PAM configuration), `nft_missing` (the firewall table was
   removed; the agent restores it). At most once per kind in 6 h, kept while offline.

@@ -1,5 +1,6 @@
 //! Signs that someone works around the agent (docs/agent.md, "Tamper resistance"): the agent killed while the
-//! system kept running, the clock moved, the login check or the firewall rules removed. Each is logged, shown in
+//! system kept running, the clock moved, the login check or the firewall rules removed, a child's browser without
+//! the browser extension. Each is logged, shown in
 //! the children's day (`tamper` events) and sent to the server (`tamper`), which tells the parents.
 //!
 //! The clock's first synchronisation after boot is not a change: a computer whose hardware clock is off starts
@@ -77,6 +78,7 @@ pub async fn run(state: std::sync::Arc<AgentState>, mut shutdown: Shutdown) -> a
     let root = procfs::own_uid() == Some(0);
     let mut clock = ClockWatch::new();
     let mut synced_before = clock_synchronized().await == Some(true);
+    let started = Instant::now();
     let mut tick = tokio::time::interval(CHECK_EVERY);
     loop {
         tokio::select! {
@@ -106,6 +108,13 @@ pub async fn run(state: std::sync::Arc<AgentState>, mut shutdown: Shutdown) -> a
         }
         if root && pam_check_missing(Path::new(PAM_PROFILE), Path::new(PAM_ACCOUNT)) {
             report(&state, Tamper::PamMissing);
+        }
+        if crate::browser_policies::extension_expected(&state) {
+            if let Some((child, browser)) =
+                crate::browser::unwatched(&state, started, Instant::now())
+            {
+                report(&state, Tamper::BrowserUnwatched { child, browser });
+            }
         }
     }
     // a clean stop: no report at the next start

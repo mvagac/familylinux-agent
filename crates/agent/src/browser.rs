@@ -25,6 +25,9 @@ use crate::store::site_of;
 const FRESH: Duration = Duration::from_secs(40);
 /// How far up from the host the browser's process is looked for.
 const ANCESTORS: usize = 4;
+/// A child's browser that has run this long without a report from its extension is not watched (the extension
+/// reports every 15 s; Chrome installs it from familylinux.org at its first start).
+pub const UNWATCHED_AFTER: Duration = Duration::from_secs(120);
 
 /// The site in front of one of a child's browsers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,9 +43,27 @@ pub struct Front {
 pub struct Fronts {
     /// (child, browser app) → (site, last report).
     by_browser: Mutex<HashMap<(String, String), (String, Instant)>>,
+    /// (child, browser app, `None`: which browser was not known) → the last report of any kind.
+    heard: Mutex<HashMap<(String, Option<String>), Instant>>,
 }
 
 impl Fronts {
+    fn heard_from(&self, child_id: &str, app_id: Option<&str>, now: Instant) {
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        heard.insert((child_id.to_owned(), app_id.map(str::to_owned)), now);
+    }
+
+    /// Whether the extension in this browser of the child reported lately (or one whose browser was not known:
+    /// it may be this one).
+    fn heard_lately(&self, child_id: &str, app_id: &str, now: Instant) -> bool {
+        let heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        heard.iter().any(|((child, app), at)| {
+            child == child_id
+                && app.as_deref().is_none_or(|a| a == app_id)
+                && now.saturating_duration_since(*at) < UNWATCHED_AFTER
+        })
+    }
+
     /// Records what a browser has in front (`None`: nothing: not in focus, idle, not a website); whether it changed.
     fn update(&self, child_id: &str, app_id: &str, site: Option<&str>, now: Instant) -> bool {
         let mut fronts = self.by_browser.lock().unwrap_or_else(|e| e.into_inner());
@@ -92,7 +113,11 @@ pub fn answer(
         return IpcResponse::Browser { blocked: vec![] };
     };
     let active = active.as_deref().and_then(clean);
-    match browser_app(state, uid, pid) {
+    let app = browser_app(state, uid, pid);
+    state
+        .browser
+        .heard_from(&child.child_id, app.as_deref(), Instant::now());
+    match app {
         Some(app_id) => {
             let site = active.as_deref().map(site_of);
             if state
@@ -151,6 +176,28 @@ fn browser_app(state: &AgentState, uid: u32, pid: Option<u32>) -> Option<String>
         (Some(only), None) => Some(only.id.clone()),
         _ => None,
     }
+}
+
+/// A child's browser that has run for [UNWATCHED_AFTER] with no report from the extension, the agent running as
+/// long (`started`): the extension is missing or broken, or the browser is one the policies do not reach (a Flatpak,
+/// one unpacked into the home folder). (The child's name, the browser's name.)
+pub fn unwatched(state: &AgentState, started: Instant, now: Instant) -> Option<(String, String)> {
+    if now.saturating_duration_since(started) < UNWATCHED_AFTER {
+        return None;
+    }
+    let policy = state.policy()?;
+    let apps = state.apps.borrow();
+    apps.iter().find_map(|(uid, running)| {
+        let child = policy.child_of_uid(*uid)?;
+        running
+            .values()
+            .find(|a| {
+                a.category == "browser"
+                    && now.saturating_duration_since(a.since) >= UNWATCHED_AFTER
+                    && !state.browser.heard_lately(&child.child_id, &a.id, now)
+            })
+            .map(|a| (child.label().to_owned(), a.name.clone()))
+    })
 }
 
 /// A host name as the DNS proxy sees it, or `None` for anything else (an IP address is let through: the network
@@ -221,6 +268,39 @@ mod tests {
             ]),
         );
         state.apps.send_replace(apps);
+    }
+
+    #[test]
+    fn a_browser_without_reports_is_unwatched() {
+        let state = state("unwatched");
+        with_apps(&state);
+        let child = state.policy().expect("policy").children[0].clone();
+        let start = Instant::now();
+        let later = start + UNWATCHED_AFTER + Duration::from_secs(1);
+        // the agent just started, or the browser did
+        assert_eq!(unwatched(&state, start, start), None);
+        assert_eq!(unwatched(&state, later, later), None);
+        assert_eq!(
+            unwatched(&state, start, later),
+            Some((child.label().to_owned(), "desktop:firefox".to_owned()))
+        );
+        // its extension reports
+        state
+            .browser
+            .heard_from(&child.child_id, Some("desktop:firefox"), later);
+        assert_eq!(unwatched(&state, start, later), None);
+        // a report from a browser the agent could not tell covers it too
+        let much_later = later + UNWATCHED_AFTER;
+        assert!(unwatched(&state, start, much_later).is_some());
+        state.browser.heard_from(&child.child_id, None, much_later);
+        assert_eq!(unwatched(&state, start, much_later), None);
+        // another browser's reports do not
+        state.browser.heard_from(
+            &child.child_id,
+            Some("desktop:chromium"),
+            much_later + UNWATCHED_AFTER,
+        );
+        assert!(unwatched(&state, start, much_later + UNWATCHED_AFTER).is_some());
     }
 
     #[test]

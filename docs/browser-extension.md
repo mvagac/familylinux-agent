@@ -107,8 +107,14 @@ and its sites are counted there.
 
 - A browser the policies do not reach: a Flatpak browser, or one unpacked into the home folder. The app rules can
   allow only the browsers the agent knows (category `browser`).
-- **Tamper signal `browser_unwatched`:** a child's browser app runs, but no report came for 2 minutes (the
-  extension was not installed, failed, or the host is missing). Reported like the other tamper signs.
+- **Tamper signal `browser_unwatched`** (built 2026-12-29): a child's app of category `browser` has run for 2
+  minutes, the agent as long, and no report came from it for 2 minutes (the extension was not installed, failed, the
+  host cannot start, or the browser is one the policies do not reach). A report whose browser the agent could not
+  tell counts for all the child's browsers. Checked every minute (`crate::tamper`), only when the agent writes the
+  policies (root, `browser_policies`), `browser_extension` is on and the host is in the package. Reported like the
+  other tamper signs (once in 6 h), with the child's and the browser's names; the website and the email suggest
+  blocking a browser that cannot get the extension. Test: `chmod -x /usr/lib/familylinux/browser-host`, restart the
+  browser, wait 2–3 minutes (then `chmod +x` back).
 - **Fallback at the network level** (later, for every browser): when a site gets blocked, the agent rejects the
   child's packets to the addresses its DNS proxy handed out for that site (an nft set per child), so open
   connections stop too. It does not stop a page that has loaded.

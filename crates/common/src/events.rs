@@ -72,6 +72,9 @@ pub enum Tamper {
     /// The child's session was marked locked (logind's `LockedHint`) while the desktop's screen locker was not
     /// active: screen time would stop counting. The agent cleared the mark. `child`: the child's name.
     FakeLock { child: String },
+    /// A child's browser has run for 2 minutes without a report from the browser extension: missing or broken, or a
+    /// browser the policies do not reach (a Flatpak, one unpacked into the home folder). `child` and `browser`: names.
+    BrowserUnwatched { child: String, browser: String },
 }
 
 impl Tamper {
@@ -82,6 +85,7 @@ impl Tamper {
             Tamper::PamMissing => "pam_missing",
             Tamper::NftMissing => "nft_missing",
             Tamper::FakeLock { .. } => "fake_lock",
+            Tamper::BrowserUnwatched { .. } => "browser_unwatched",
         }
     }
 
@@ -99,6 +103,10 @@ impl Tamper {
             }
             Tamper::FakeLock { child } => {
                 args.insert("child".to_owned(), child.clone());
+            }
+            Tamper::BrowserUnwatched { child, browser } => {
+                args.insert("child".to_owned(), child.clone());
+                args.insert("browser".to_owned(), browser.clone());
             }
             _ => {}
         }
@@ -196,6 +204,13 @@ impl Tamper {
             (Tamper::FakeLock { child }, _) => format!(
                 "{child}'s session was marked as locked while the screen was not; FamilyLinux undid it"
             ),
+            (Tamper::BrowserUnwatched { child, browser }, lang) => match lang {
+                "sk" => format!("{browser} ({child}) beží bez rozšírenia FamilyLinux"),
+                "de" => format!("{browser} ({child}) läuft ohne die FamilyLinux-Erweiterung"),
+                "es" => format!("{browser} ({child}) funciona sin la extensión de FamilyLinux"),
+                "fr" => format!("{browser} ({child}) fonctionne sans l'extension FamilyLinux"),
+                _ => format!("{browser} ({child}) runs without the FamilyLinux extension"),
+            },
         }
     }
 }
@@ -499,6 +514,16 @@ mod tests {
             (fake.kind(), fake.args()["child"].as_str()),
             ("fake_lock", "Anna")
         );
+        let browser = Tamper::BrowserUnwatched {
+            child: "Anna".into(),
+            browser: "Firefox ESR".into(),
+        };
+        assert_eq!(browser.kind(), "browser_unwatched");
+        assert_eq!(browser.args()["browser"], "Firefox ESR");
+        assert_eq!(
+            browser.text("en"),
+            "Firefox ESR (Anna) runs without the FamilyLinux extension"
+        );
     }
 
     #[test]
@@ -529,6 +554,10 @@ mod tests {
             Detail::Tamper(Tamper::NftMissing),
             Detail::Tamper(Tamper::FakeLock {
                 child: "Anna".into(),
+            }),
+            Detail::Tamper(Tamper::BrowserUnwatched {
+                child: "Anna".into(),
+                browser: "Firefox".into(),
             }),
         ];
         for d in &all {

@@ -62,6 +62,15 @@ const HOST_NAME: &str = "org.familylinux.browser";
 /// when its address changes.
 const XPI_DIR: &str = "usr/share/familylinux/browser";
 
+/// Whether the children's browsers should have the extension (`crate::browser::unwatched`): the agent writes the
+/// policies (root, `browser_policies`), the extension is wanted (`browser_extension`) and in the package.
+pub fn extension_expected(state: &AgentState) -> bool {
+    crate::procfs::own_uid() == Some(0)
+        && state.config.browser_policies
+        && state.config.browser_extension
+        && Path::new("/").join(HOST).exists()
+}
+
 /// What the policies contain: secure DNS off always, the extension when it is in the package and wanted.
 #[derive(Debug, Clone)]
 pub struct Wanted {
