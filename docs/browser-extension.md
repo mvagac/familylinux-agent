@@ -62,8 +62,9 @@ the extension:
 - **Chrome family:** `ExtensionInstallForcelist` in `policies/managed/familylinux.json`:
   `"<id>;https://familylinux.org/browser/updates.xml"`, the `.crx` signed with our key. On Linux, Chrome allows
   extensions from outside its store by policy (to check in the next step). Incognito windows do not run
-  extensions; turning incognito off (`IncognitoModeAvailability: 1`) is machine-wide, so it would also apply to
-  the parents' Chrome on that computer: an option for the parent, not a default.
+  extensions, so the agent turns incognito off (`IncognitoModeAvailability: 1`, decided 2026-12-29). It is
+  machine-wide: the parents' Chrome on that computer has no incognito windows either, which the website and the
+  agent's page must say.
 
 Both policies are machine-wide, like the secure-DNS policy: the parents' browsers get the extension too. It costs
 them nothing (their reports are answered empty and not kept), but it is visible, so it must be said on the
@@ -75,8 +76,10 @@ The spike keeps only the site in front and since when (in memory, `browser::Fron
 
 - The agent counts a second for the site in front only when the child's session is active and the agent's own
   input tracker does not see them idle (the same rules as screen time), and only while the browser app runs.
-- The daily report gets `seconds` per domain (`DomainUsage`), next to the lookups; the website shows the sites by
-  time. Lookups stay for the sites without the extension.
+- The daily report gets the time per site and the browser it was in; the lookups stay for the sites without the
+  extension.
+- **On the website** (decided 2026-12-29): the sites are a sublist under their browser in the child's app list
+  (Firefox 1 h 20 min → youtube.com 50 min, wikipedia.org 20 min, …), not a separate list.
 - Later: a daily time limit per site or category ("youtube.com 1 h"), enforced by the same answer (the site is
   "blocked" when its time is up).
 
