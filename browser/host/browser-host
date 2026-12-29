@@ -1,0 +1,4 @@
+#!/bin/sh
+# The native messaging host of the FamilyLinux browser extension: the browser starts it as the user who runs the
+# browser, and it talks to the agent's socket (docs/browser-extension.md).
+exec /usr/bin/familylinux browser-host "$@"

@@ -3,6 +3,7 @@
 
 mod accounting;
 mod apps;
+mod browser;
 mod browser_policies;
 mod dns;
 mod dnsmsg;

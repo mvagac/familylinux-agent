@@ -1,0 +1,7 @@
+{
+  "name": "org.familylinux.browser",
+  "description": "FamilyLinux: passes the extension's reports to the FamilyLinux agent",
+  "path": "/usr/lib/familylinux/browser-host",
+  "type": "stdio",
+  "allowed_extensions": ["browser@familylinux.org"]
+}

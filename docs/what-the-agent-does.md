@@ -86,6 +86,7 @@ system's DNS settings or the bootloader. `familylinux child add` warns when a ch
 | The wall clock vs. the time since boot; systemd-timedated over D-Bus (at start and after a jump, until synchronised) | clock changes; whether the clock is synchronised, so that the time service correcting a wrong hardware clock after boot is not reported |
 | `/etc/pam.d/common-account`, its own nft table, its own `running` marker | tamper checks |
 | `/etc/passwd` (via the system) | account names and uids |
+| The browser extension (spike, not in the package yet; [browser-extension.md](browser-extension.md)), through `familylinux browser-host` on the local socket | the host name of the tab in front and of every open tab of a child's browser, every 15 s and on a change; the agent answers which of them the child's rules block now. Only host names, never URLs, titles or page content. Kept only in memory for now (which site is in front, since when); a parent's browser is answered with nothing and nothing is kept |
 | The notification server's environment (`/proc/<pid>/environ`, as the child) | only the display variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, the session bus, the desktop's name), to open the code window on the child's screen |
 
 ## What it keeps (`/var/lib/familylinux/agent.db`, 90 days)

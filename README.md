@@ -8,6 +8,7 @@ its own with the `familylinux` command.
 - [`docs/agent.md`](docs/agent.md): the design (tracking, time accounting, enforcement, network, tamper resistance)
 - [`docs/protocol.md`](docs/protocol.md): the connection to the server
 - [`docs/cli.md`](docs/cli.md): the `familylinux` command
+- [`docs/browser-extension.md`](docs/browser-extension.md): the browser extension (design and spike)
 - [`docs/spikes/`](docs/spikes/): the prototypes each part started from
 
 ## Layout
@@ -16,6 +17,7 @@ its own with the `familylinux` command.
 crates/common   familylinux-common: config, policy document, agent ↔ server protocol, local IPC types
 crates/agent    familylinux-agent: the daemon (one module per part, see src/main.rs)
 crates/cli      familylinux: CLI for everyone (status, report) and root (init, child, time, window, grant, …)
+browser/        the browser extension (extension/) and its native messaging host manifests (host/), spike
 examples/       policy.json: example policy, also used by the tests
 packaging/      systemd unit and default config for the .deb
 dev/            configuration for running from the source tree without root, root test scripts
@@ -41,6 +43,7 @@ Agent modules (`crates/agent/src`):
 | `network`, `dns`, `dnsmsg` | nftables rules per child, DNS proxy (public blocklists and bundles: later) | ✅ (`docs/spikes/network.md`) |
 | `learn` | whitelist learning | ✅ |
 | `browser_policies` | secure DNS off in Firefox and Chromium-based browsers | ✅ |
+| `browser`, `familylinux browser-host` | the browser extension's reports: the site in front, the open tabs a rule blocks now (`browser/`) | 🧪 spike (`docs/browser-extension.md`) |
 | `tamper` | self-checks: killed, clock moved, PAM or nft rules removed | ✅ |
 | `reports` | the daily report (`familylinux report`, `report.day`) | ✅ |
 | `offline_code` | checking offline codes | ✅ |

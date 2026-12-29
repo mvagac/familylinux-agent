@@ -184,6 +184,9 @@ async fn respond_as(
             code: None,
         },
         IpcRequest::LoginCheck { user, service } => login_check(state, &user, &service),
+        IpcRequest::Browser { active, open } => {
+            crate::browser::answer(state, caller_uid, active, open)
+        }
         _ if !root => error("this needs root: run it with sudo"),
         IpcRequest::Enroll { code, server } => {
             match crate::uplink::enroll(state, &code, &server).await {
@@ -377,6 +380,7 @@ fn kind(request: &IpcRequest) -> &'static str {
         IpcRequest::Learn { .. } => "learn",
         IpcRequest::Report { .. } => "report",
         IpcRequest::LoginCheck { .. } => "login_check",
+        IpcRequest::Browser { .. } => "browser",
     }
 }
 

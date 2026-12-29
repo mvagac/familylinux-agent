@@ -59,7 +59,18 @@ pub enum IpcRequest {
     },
     /// From the PAM helper: may this user log in now through this PAM service (root only)?
     LoginCheck { user: String, service: String },
+    /// From the browser extension, through `familylinux browser-host` running as the caller: the site of the tab
+    /// in front (`None`: the browser is not in front, or the tab is not a website) and the sites of every open
+    /// tab. Answered with [`IpcResponse::Browser`]; the caller's uid says which child.
+    Browser {
+        active: Option<String>,
+        #[serde(default)]
+        open: Vec<String>,
+    },
 }
+
+/// The most open sites one [`IpcRequest::Browser`] may name.
+pub const MAX_BROWSER_SITES: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "learn", rename_all = "lowercase")]
@@ -108,6 +119,11 @@ pub enum IpcResponse {
     /// The answer to [`LearnAction::Take`]: name → queries.
     Learned {
         names: std::collections::BTreeMap<String, u64>,
+    },
+    /// The answer to `Browser`: the sites (of those named) the child's rules block now; the extension shows a
+    /// "blocked" page in their tabs.
+    Browser {
+        blocked: Vec<String>,
     },
     /// The answer to `LoginCheck`; the message is shown to the child.
     Login {

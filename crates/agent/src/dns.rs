@@ -102,7 +102,7 @@ pub enum Verdict {
 }
 
 /// The reason the learning mode can override (`crate::learn`); every other block stays.
-const NOT_ON_WHITELIST: &str = "not on the whitelist";
+pub const NOT_ON_WHITELIST: &str = "not on the whitelist";
 
 /// The decision part, without sockets.
 #[derive(Debug, Clone)]
@@ -362,7 +362,7 @@ fn system_resolvers() -> Vec<SocketAddr> {
 }
 
 /// The server's host name, allowed even by a whitelist (the enrolled server, or the configured one).
-fn server_host(state: &AgentState) -> Option<String> {
+pub fn server_host(state: &AgentState) -> Option<String> {
     let enrolled = state
         .uplink
         .credentials

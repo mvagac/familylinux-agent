@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+mod browser_host;
 mod code_window;
 mod tray;
 
@@ -185,6 +186,13 @@ enum Command {
     },
     /// Disconnect this computer from the website: it runs standalone again (needs sudo).
     Unenroll,
+    /// Started by the browser as the native messaging host of the FamilyLinux extension (stdin/stdout).
+    #[command(hide = true)]
+    BrowserHost {
+        /// What the browser passes (Firefox: the manifest and the extension id; Chrome: the extension's origin).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        browser_args: Vec<String>,
+    },
     /// Run by pam_exec (account stage): exit 0 allows the login, 1 refuses it and prints why.
     #[command(hide = true)]
     PamCheck {
@@ -487,6 +495,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Tray => tray::run(socket)?,
         Command::Enroll { code, server } => ok(ask(socket, &IpcRequest::Enroll { code, server })?)?,
         Command::Unenroll => ok(ask(socket, &IpcRequest::Unenroll)?)?,
+        Command::BrowserHost { .. } => browser_host::run(socket)?,
         Command::PamCheck { .. } => unreachable!("handled in main"),
     }
     Ok(())

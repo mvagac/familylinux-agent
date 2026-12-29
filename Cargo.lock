@@ -472,6 +472,7 @@ dependencies = [
  "clap",
  "familylinux-common",
  "futures-util",
+ "serde",
  "serde_json",
  "tokio",
  "zbus",

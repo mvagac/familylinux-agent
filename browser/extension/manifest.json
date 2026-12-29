@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "FamilyLinux",
+  "version": "0.1.0",
+  "description": "Applies a family's FamilyLinux rules to the tabs that are already open and counts the time on each website. Sends only website names, to the FamilyLinux program on this computer.",
+  "homepage_url": "https://familylinux.org",
+  "icons": { "48": "icon-48.png", "128": "icon-128.png" },
+  "permissions": ["tabs", "idle", "alarms", "nativeMessaging"],
+  "background": { "service_worker": "background.js", "scripts": ["background.js"] },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5HseehZ3mMkM9j0GprsTB2FQHZr7vbrWNK9geB/1Xr0bIcWc34vwviRW9+N0vqV/+KNL/nwZ2boLBBeP8sA5j0dwAko98LXC2kMnRF3ns/6XUpvsPzOUT7J8H8EG59cLrkGygLJ211ABHCz1qklD2seYxh86wtNzETzplzRAMIBdrIkEbPLz5hK+1ouo7ONiZ5FBuGhTd1p9MKCCz9gyFj7ZWcoY4AddqNLO0xt8S+uSZQpcAeNPCIGsO0rSRb6yHZVTHMqaaVXSS/ye6BTcHjgwcokoIeCo/m/Ztf6EsRqQvq8ZVkIlx7ZELhE+uhdQ7YXDos/k9gWu9XUX5/FugwIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "browser@familylinux.org",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": { "required": ["browsingActivity"] }
+    }
+  }
+}

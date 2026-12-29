@@ -61,6 +61,8 @@ pub struct AgentState {
     /// Per child: the day and the time granted that day on all the family's computers (`balance.update`).
     shared_grants: Mutex<HashMap<String, (String, i64)>>,
     commands_rx: Mutex<Option<mpsc::Receiver<Command>>>,
+    /// The site in front of each child's browser (`crate::browser`).
+    pub browser: crate::browser::Fronts,
 }
 
 impl AgentState {
@@ -97,6 +99,7 @@ impl AgentState {
             tamper: crate::tamper::Reported::default(),
             elsewhere: Mutex::new(HashMap::new()),
             shared_grants: Mutex::new(HashMap::new()),
+            browser: crate::browser::Fronts::default(),
         }
     }
 
