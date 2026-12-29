@@ -67,6 +67,9 @@ const XPI_DIR: &str = "usr/share/familylinux/browser";
 pub struct Wanted {
     /// The extension's version (for the `.xpi`'s name) and Chrome id.
     extension: Option<(String, String)>,
+    /// Incognito windows of the Chromium family stay (`chrome_incognito`); otherwise they are turned off with the
+    /// extension, which does not run there.
+    incognito: bool,
 }
 
 impl Wanted {
@@ -75,7 +78,16 @@ impl Wanted {
         let extension = (on && root.join(HOST).exists())
             .then(extension_identity)
             .flatten();
-        Self { extension }
+        Self {
+            extension,
+            incognito: false,
+        }
+    }
+
+    /// Keeps the Chromium family's incognito windows (`chrome_incognito` in agent.toml).
+    pub fn keep_incognito(mut self, keep: bool) -> Self {
+        self.incognito = keep;
+        self
     }
 
     fn xpi(&self, root: &Path) -> Option<String> {
@@ -112,7 +124,9 @@ fn chromium_policy(wanted: &Wanted) -> Value {
     if let Some((_, id)) = &wanted.extension {
         policy["ExtensionInstallForcelist"] = json!([format!("{id};{CHROME_UPDATE_URL}")]);
         // extensions do not run in incognito windows
-        policy["IncognitoModeAvailability"] = json!(1);
+        if !wanted.incognito {
+            policy["IncognitoModeAvailability"] = json!(1);
+        }
     }
     policy
 }
@@ -163,7 +177,9 @@ pub async fn run(state: Arc<AgentState>, mut shutdown: Shutdown) -> anyhow::Resu
             state.config.browser_policies && state.policy().is_some_and(|p| !p.children.is_empty());
         let root = Path::new("/");
         let result = if on {
-            apply(root, &Wanted::new(root, state.config.browser_extension))
+            let wanted = Wanted::new(root, state.config.browser_extension)
+                .keep_incognito(state.config.chrome_incognito);
+            apply(root, &wanted)
         } else {
             remove(root)
         };
@@ -498,6 +514,14 @@ mod tests {
             json!([format!("chrome-extension://{id}/")])
         );
         assert!(apply(&root, &wanted).expect("test files").is_empty());
+
+        // chrome_incognito = true: the extension stays, incognito comes back
+        let changed = apply(&root, &wanted.clone().keep_incognito(true)).expect("test files");
+        assert_eq!(changed.len(), CHROMIUM_DIRS.len());
+        let chrome = json_at(&root, "etc/opt/chrome/policies/managed/familylinux.json");
+        assert!(chrome.get("IncognitoModeAvailability").is_none());
+        assert!(chrome.get("ExtensionInstallForcelist").is_some());
+        apply(&root, &wanted).expect("test files");
 
         // turned off (browser_extension = false): only secure DNS stays
         let off = Wanted::new(&root, false);

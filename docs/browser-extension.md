@@ -61,7 +61,7 @@ The package and the agent's browser policies (`browser_policies.rs`, next to sec
 | Firefox extension | `/usr/share/familylinux/browser/familylinux-<version>.xpi`, signed by Mozilla | package (`browser/build.py`) |
 | Host manifest `org.familylinux.browser.json` | `/usr/lib/mozilla/native-messaging-hosts/`, and `native-messaging-hosts/` beside each Chromium browser's policies (`/etc/opt/chrome`, `/etc/chromium`, `/etc/chromium-browser`, `/etc/vivaldi`, `/etc/brave`, `/etc/opt/edge`) | agent, while there is a child |
 | Firefox policy | `ExtensionSettings` → `"browser@familylinux.org": {"installation_mode": "force_installed", "install_url": "file:///usr/share/familylinux/browser/familylinux-<version>.xpi", "private_browsing": true}`, merged into `policies.json` | agent |
-| Chromium policy | `ExtensionInstallForcelist: ["<id>;https://familylinux.org/download/browser/updates.xml"]`, `IncognitoModeAvailability: 1` in our `familylinux.json` | agent |
+| Chromium policy | `ExtensionInstallForcelist: ["<id>;https://familylinux.org/download/browser/updates.xml"]`, `IncognitoModeAvailability: 1` (unless `chrome_incognito`) in our `familylinux.json` | agent |
 | Chrome extension | `https://familylinux.org/download/browser/familylinux-<version>.crx` and `updates.xml` | `deploy.sh --agent` |
 
 - **The `.xpi`'s name has the version:** Firefox installs a forced extension again only when `install_url`
@@ -73,7 +73,8 @@ The package and the agent's browser policies (`browser_policies.rs`, next to sec
 - **Chrome** fetches the `.crx` from the update URL and checks it every few hours (new versions come by
   themselves). The `.crx` is signed with the key that fixes the extension's id, kept outside the repository
   (`~/.config/familylinux/chrome-extension-key.pem` on the machine that deploys).
-- **Incognito off** (decided 2026-12-29): incognito windows do not run extensions. It is machine-wide: the parents'
+- **Incognito off** (decided 2026-12-29; `chrome_incognito = true` in agent.toml keeps it): incognito windows do
+  not run extensions. It is machine-wide: the parents'
   Chrome on that computer has no incognito windows either; the website and `what-the-agent-does.md` say it.
 - Both policies are machine-wide, like the secure-DNS policy: the parents' browsers get the extension too. It
   costs them nothing (their reports are answered empty and not kept), but it is visible.

@@ -33,6 +33,9 @@ pub struct AgentConfig {
     /// With `browser_policies`: also force-install the FamilyLinux browser extension (rules for tabs that are already
     /// open, time per site) and turn off Chrome's incognito windows, where extensions do not run. Root only.
     pub browser_extension: bool,
+    /// With `browser_extension`: keep the incognito windows of Chrome and the other Chromium-based browsers. The
+    /// extension does not run there, so the rules do not reach their tabs. Default: turned off.
+    pub chrome_incognito: bool,
 }
 
 impl Default for AgentConfig {
@@ -47,6 +50,7 @@ impl Default for AgentConfig {
             exec_guard: true,
             browser_policies: true,
             browser_extension: true,
+            chrome_incognito: false,
         }
     }
 }

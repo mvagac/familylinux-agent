@@ -24,7 +24,12 @@
 
 # With browser_policies: also install the FamilyLinux extension in Firefox (in private windows too) and in the
 # Chromium-based browsers, so that the rules reach tabs that are already open and the time per website is known.
-# Only website names go to the agent, never addresses or page content. Incognito windows of the Chromium-based
-# browsers are turned off: extensions do not run there. Machine-wide, the parents' browsers too (their reports are
-# not kept). Off: the extension is taken away and incognito comes back.
+# Only website names go to the agent, never addresses or page content. Machine-wide, the parents' browsers too
+# (their reports are not kept). Off: the extension is taken away.
 #browser_extension = true
+
+# With browser_extension: incognito windows of Chrome, Chromium, Brave, Vivaldi and Edge are turned off for every
+# account, because extensions do not run there: the rules would not reach tabs already open in them, and their
+# time would not be counted per site. true: incognito stays available. Firefox's private windows always
+# stay, with the extension.
+#chrome_incognito = false
