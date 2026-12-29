@@ -141,8 +141,10 @@ builds `target/dev/familylinux-browser.xpi`; `dev/browser-dev.sh --remove` remov
   site blocked on the website while its tab was open → the tab got the "blocked" page)
 - [ ] Chrome: incognito is gone (menu and Ctrl+Shift+N); Chromium, Brave, Vivaldi, Edge read their
   `native-messaging-hosts/` beside the policies (Brave and Vivaldi are not sure)
-- [ ] Firefox installs the signed `.xpi` from the `file://` address, also into a running Firefox or only at its next
-  start; it runs in private windows; a new version in the package is installed
+- [x] Firefox installs the signed `.xpi` from the `file://` address (2026-12-29, the son's computer: the package from
+  familylinux.org, Firefox restarted; the extension works)
+- [ ] Firefox: also into a running Firefox, or only at its next start? It runs in private windows; a new version in
+  the package is installed
 - [ ] `apt remove`: do Firefox and Chrome uninstall the extension when the policy no longer names it?
 - Checking that the host runs: `pgrep -af browser-host` (the process is `familylinux browser-host`, one per browser
   profile, as the browser's user)
