@@ -23,6 +23,9 @@ use tracing::warn;
 
 use crate::procfs::ProcInfo;
 
+/// FamilyLinux's own program (the package's `familylinux`; root's, so a child cannot name a game like it).
+const OWN_PROGRAM: &str = "/usr/bin/familylinux";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct App {
     /// e.g. `minecraft`, `steam:570`, `desktop:firefox`, `wine:game.exe`
@@ -138,9 +141,11 @@ impl Identifier {
             .any(|command| same_command(command, &p.cmdline))
     }
 
-    /// The process's own app, without looking at the parent. `None` also for user services.
+    /// The process's own app, without looking at the parent. `None` also for user services and for FamilyLinux's
+    /// own program running as the child (the tray icon, the code window, the browser extension's host): no app of
+    /// its own, so the host counts for the browser that started it.
     pub fn identify(&self, p: &ProcInfo) -> Option<App> {
-        if is_user_service(&p.cgroup) {
+        if is_user_service(&p.cgroup) || p.exe.as_deref() == Some(Path::new(OWN_PROGRAM)) {
             return None;
         }
         if let Some((app, _)) = self
@@ -592,6 +597,39 @@ mod tests {
             },
         );
         Identifier::new(&catalog, desktop)
+    }
+
+    #[test]
+    fn familylinux_itself_is_no_app() {
+        let mut desktop = DesktopIndex::default();
+        desktop.add(
+            "familylinux",
+            DesktopEntry {
+                name: "FamilyLinux".into(),
+                exec: Some("familylinux".into()),
+                category: "other".into(),
+                visible: true,
+            },
+        );
+        let id = Identifier::new(&[], desktop);
+        // the browser extension's host, started by a browser that has no app scope
+        let host = proc(
+            "/usr/bin/familylinux",
+            &["familylinux", "browser-host", "/usr/lib/mozilla/x.json"],
+            SESSION,
+        );
+        assert_eq!(id.identify(&host), None);
+        let firefox = identifier()
+            .identify(&proc("/usr/bin/firefox", &["firefox"], SESSION))
+            .expect("firefox");
+        let resolved = resolve(id.identify(&host), Some(&firefox)).expect("inherited");
+        assert_eq!(resolved.id, "desktop:firefox");
+        // the tray icon: nothing
+        let tray = proc("/usr/bin/familylinux", &["familylinux", "tray"], SESSION);
+        assert_eq!(resolve(id.identify(&tray), None), None);
+        // a program the child named like it is still an app
+        let copy = proc("/home/kid/familylinux", &["familylinux"], SESSION);
+        assert!(id.identify(&copy).is_some());
     }
 
     #[test]

@@ -83,7 +83,7 @@ system's DNS settings or the bootloader. `familylinux child add` warns when a ch
 | logind over D-Bus | sessions: who is logged in, active, locked, graphical or TTY |
 | `/dev/input/event*` | **only the time** of the last keyboard, mouse, touchpad or gamepad event (idle detection). Which key was pressed is never stored or logged. The devices are not grabbed: the desktop gets every event |
 | The kernel's proc connector and `/proc` | the children's running programs (executable, command line, cgroup, parent) to know the app |
-| `.desktop` files | app names and categories; the login autostart entries hidden from the menu (`/etc/xdg/autostart`, `~/.config/autostart`), so that background services (an app store's update checks, settings daemons) and GNOME apps started as a service (`--gapplication-service`) are not counted as apps |
+| `.desktop` files | app names and categories; the login autostart entries hidden from the menu (`/etc/xdg/autostart`, `~/.config/autostart`), so that background services (an app store's update checks, settings daemons) and GNOME apps started as a service (`--gapplication-service`) are not counted as apps. FamilyLinux's own program running as the child (`/usr/bin/familylinux`: the tray icon, the code window, the browser extension's host) is no app either; the host counts for the browser that started it |
 | The wall clock vs. the time since boot; systemd-timedated over D-Bus (at start and after a jump, until synchronised) | clock changes; whether the clock is synchronised, so that the time service correcting a wrong hardware clock after boot is not reported |
 | `/etc/pam.d/common-account`, its own nft table, its own `running` marker | tamper checks |
 | `/etc/passwd` (via the system) | account names and uids |
