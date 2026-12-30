@@ -115,7 +115,7 @@ computer's secret:
   child's name), `unclean_stop` (the agent was killed while the computer kept running), `clock_jump`,
   `pam_missing` (the login check is gone from the PAM configuration), `nft_missing` (the firewall table was
   removed; the agent restores it). At most once per kind in 6 h (until the agent restarts), kept while offline; a repeat within the 6 h is only logged ("tampering again, not reported").
-- **Results:** of a policy update, of a parent's command (grant time, lock, log out, lock test, message, learning),
+- **Results:** of a policy update, of a parent's command (grant time, lock: whether the screen really locked, log out, lock test, message, learning),
   and offline codes redeemed (with the day and a random id).
 
 It receives the policy, those commands, and per child the time used today on the family's other computers. Without enrollment the agent sends nothing anywhere; its only network

@@ -1219,7 +1219,7 @@ fn limit_action(socket: &Path, child: &str, action: LimitActionArg) -> anyhow::R
             if unconfirmed {
                 eprintln!(
                     "note: locking was not confirmed on this computer yet; check it with \
-                     `familylinux test-lock {child}` while {child} is logged in"
+                     `familylinux lock {child}` (or `test-lock`) while {child} is logged in"
                 );
             }
         }

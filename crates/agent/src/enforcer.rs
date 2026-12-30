@@ -6,7 +6,8 @@
 //! - **lock**: `LockSession`, and again whenever the child unlocks. If the screen does not report locked within
 //!   [`LOCK_TIMEOUT`] (a desktop whose locker ignores logind, a TTY), the child is logged out instead.
 //!
-//! Also the immediate `lock`/`logout` and the lock test from the CLI. The decisions are made by [`plan`], a pure
+//! Also the immediate `lock`/`logout` and the lock test from the CLI; the immediate lock, like the test, waits for the
+//! desktop to report the screen locked and answers whether it did. The decisions are made by [`plan`], a pure
 //! function of the policy, the balance, the sessions and the time; [`Executor`] carries them out.
 //! Messages are in the policy's language (`familylinux_common::messages`).
 
@@ -692,14 +693,34 @@ impl Executor {
                         format!("{child_id}: the screen is already locked"),
                     ));
                 }
+                let sessions: Vec<String> = actions
+                    .iter()
+                    .filter_map(|a| match a {
+                        Action::Lock { session } => Some(session.clone()),
+                        _ => None,
+                    })
+                    .collect();
                 actions.push(event("lock", Detail::ByParent, &policy.locale));
                 for action in actions {
                     self.execute(child_id, action).await;
                 }
-                Ok(Reply::new(
-                    "locking",
-                    format!("{child_id}: locking the screen"),
-                ))
+                // whether the screen really locked: the answer, and remembered like the lock test
+                if self.confirm_locked(child_id, &sessions).await {
+                    Ok(Reply::new(
+                        "locked",
+                        format!(
+                            "{child_id}: the screen is locked (locking works on this computer)"
+                        ),
+                    ))
+                } else {
+                    Err(Reply::new(
+                        "lockTestFailed",
+                        format!(
+                            "{child_id}: the screen did not report locked within {} s; use `limit-action {child_id} logout`",
+                            LOCK_TIMEOUT.as_secs()
+                        ),
+                    ))
+                }
             }
             CommandKind::Act(ChildAction::Logout) => {
                 let mut actions = Vec::new();
@@ -744,6 +765,39 @@ impl Executor {
         }
     }
 
+    /// Waits up to [`LOCK_TIMEOUT`] for the desktop to report these sessions locked (or gone); remembers the result
+    /// (the CLI's `limit-action lock` asks for it) and notes it in the child's day.
+    async fn confirm_locked(&self, child_id: &str, sessions: &[String]) -> bool {
+        let mut watch = self.state.sessions.subscribe();
+        let locked = tokio::time::timeout(
+            LOCK_TIMEOUT,
+            watch.wait_for(|all| {
+                sessions
+                    .iter()
+                    .all(|id| all.get(id).is_none_or(|s| s.locked))
+            }),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        self.state.store.set(
+            &lock_test_key(child_id),
+            if locked { "ok" } else { "failed" },
+        );
+        let detail = if locked {
+            Detail::LockTestOk
+        } else {
+            Detail::LockTestFailed
+        };
+        let locale = self
+            .state
+            .policy()
+            .map(|p| p.locale.clone())
+            .unwrap_or_default();
+        self.execute(child_id, event("lock-test", detail, &locale))
+            .await;
+        locked
+    }
+
     /// Locks the child's session in front and waits for the desktop to report it locked.
     async fn test_lock(&self, child_id: &str, mine: &[&SessionSnapshot]) -> Result<Reply, Reply> {
         let session = mine.iter().find(|s| s.active && !s.locked).ok_or_else(|| {
@@ -760,40 +814,17 @@ impl Executor {
             },
         )
         .await;
-        let mut sessions = self.state.sessions.subscribe();
-        let locked = tokio::time::timeout(
-            LOCK_TIMEOUT,
-            sessions.wait_for(|all| all.get(&id).is_none_or(|s| s.locked)),
-        )
-        .await
-        .is_ok_and(|r| r.is_ok());
-        let (value, message) = if locked {
-            (
-                "ok",
-                format!("{child_id}: locking works on this computer (session {id} locked)"),
-            )
-        } else {
-            (
-                "failed",
-                format!(
-                    "{child_id}: the screen did not report locked within {} s; use `limit-action {child_id} logout`",
-                    LOCK_TIMEOUT.as_secs()
-                ),
-            )
-        };
-        self.state.store.set(&lock_test_key(child_id), value);
-        let detail = if locked {
-            Detail::LockTestOk
-        } else {
-            Detail::LockTestFailed
-        };
-        let locale = self
-            .state
-            .policy()
-            .map(|p| p.locale.clone())
-            .unwrap_or_default();
-        self.execute(child_id, event("lock-test", detail, &locale))
+        let locked = self
+            .confirm_locked(child_id, std::slice::from_ref(&id))
             .await;
+        let message = if locked {
+            format!("{child_id}: locking works on this computer (session {id} locked)")
+        } else {
+            format!(
+                "{child_id}: the screen did not report locked within {} s; use `limit-action {child_id} logout`",
+                LOCK_TIMEOUT.as_secs()
+            )
+        };
         Ok(Reply::new(
             if locked {
                 "lockTestOk"
