@@ -44,10 +44,18 @@ pub fn report(state: &AgentState, tamper: Tamper) {
     {
         let mut reported = state.tamper.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if reported
+        if let Some(at) = reported
             .get(kind)
-            .is_some_and(|at| now.duration_since(*at) < REPEAT_AFTER)
+            .filter(|at| now.duration_since(**at) < REPEAT_AFTER)
         {
+            // logged, so that a repeated test does not look like a failure
+            let minutes_ago = now.duration_since(*at).as_secs() / 60;
+            info!(
+                kind,
+                detail,
+                minutes_ago,
+                "tampering again, not reported (each kind once in 6 h, until the agent restarts)"
+            );
             return;
         }
         reported.insert(kind, now);
