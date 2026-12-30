@@ -53,14 +53,11 @@ Write down the results per desktop here:
 |---|---|---|---|---|---|
 | GNOME | Wayland / X11 | | | | |
 | KDE Plasma | Wayland / X11 | | | | |
-| Cinnamon (Linux Mint) | X11 (Wayland experimental) | ❌ lock mode did not work (fell back to logout); not yet known whether the screen did not lock or locked without setting LockedHint | ? | | ✅ logout at the limit |
+| Cinnamon (Linux Mint) | X11 (Wayland experimental) | ✅ through Cinnamon's own locker (`--lock-helper`, logind's lock is ignored); tested on Debian 13 (2026-12-30) | ❌ (the helper asks the locker instead) | | ✅ logout at the limit |
 | XFCE | X11 | | | | |
 | sway + swaylock/swayidle | Wayland | | | | |
 
 ## Still open
 - Results of the manual test plan on GNOME, KDE, Cinnamon and XFCE.
-- Cinnamon lock (2026-12-24): did the screen lock at all? If yes, cinnamon-screensaver does not set
-  `LockedHint`; the agent could ask `org.cinnamon.ScreenSaver.GetActive` on the child's bus (through the
-  notification helper). If no, start the locker itself (`cinnamon-screensaver-command --lock` as the child).
 - `IdleHint` reliability per desktop (we don't plan to rely on it: input activity comes from evdev).
 - Whether the PAM `pam_exec` check (enforcer spike) sees the session before or after logind creates it.

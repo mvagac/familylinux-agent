@@ -99,6 +99,9 @@ A release with a changed extension: raise `version` in `manifest.json`, `browser
 - Later: a daily time limit per site or category ("youtube.com 1 h"), enforced by the same answer (the site is
   "blocked" when its time is up).
 
+Tested on the son's computer (2026-12-30, the package): the websites listed under Firefox and Chrome in the report;
+`browser_unwatched` came after `chmod -x` of the host and a browser restart, and no false alert in normal use.
+
 Tested 2026-12-29: the development agent with headless Firefox started in its own app scope (as a desktop starts
 it): `wikipedia.org` counted under "Firefox ESR"; started from a terminal, a browser is part of the terminal's app
 and its sites are counted there.
@@ -145,12 +148,13 @@ builds `target/dev/familylinux-browser.xpi`; `dev/browser-dev.sh --remove` remov
   familylinux.org), and the `.crx` that `build.py` writes is accepted (2026-12-29, the son's computer: the
   package installed with `apt install --reinstall`, the extension shown as installed by the administrator, a
   site blocked on the website while its tab was open → the tab got the "blocked" page)
-- [ ] Chrome: incognito is gone (menu and Ctrl+Shift+N); Chromium, Brave, Vivaldi, Edge read their
-  `native-messaging-hosts/` beside the policies (Brave and Vivaldi are not sure)
+- [x] Chrome: incognito is gone, the menu and Ctrl+Shift+N (2026-12-30, the son's computer)
+- [ ] Chromium, Brave, Vivaldi, Edge read their `native-messaging-hosts/` beside the policies (Brave and Vivaldi are
+  not sure)
 - [x] Firefox installs the signed `.xpi` from the `file://` address (2026-12-29, the son's computer: the package from
   familylinux.org, Firefox restarted; the extension works)
-- [ ] Firefox: also into a running Firefox, or only at its next start? It runs in private windows; a new version in
-  the package is installed
+- [x] Firefox: blocking works in a private window (2026-12-30, the son's computer)
+- [ ] Firefox: also into a running Firefox, or only at its next start? A new version in the package is installed
 - [ ] `apt remove`: do Firefox and Chrome uninstall the extension when the policy no longer names it?
 - Checking that the host runs: `pgrep -af browser-host` (the process is `familylinux browser-host`, one per browser
   profile, as the browser's user)
